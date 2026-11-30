@@ -4,9 +4,12 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mrdb/constens/keys.dart';
+import 'package:mrdb/home/navs/downloads_page.dart';
 import 'package:mrdb/home/navs/first_page/preview_page.dart';
+import 'package:mrdb/services/movie_download_service.dart';
 import 'package:mrdb/services/telegram_stream_service.dart';
 import 'package:mrdb/services/video_frame_thumbnail_service.dart';
+import 'package:mrdb/widgets/image_gallery_viewer.dart';
 import 'package:mrdb/widgets/mkv_stream_player_page.dart';
 import 'package:mrdb/widgets/movie_collection_sheets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -868,12 +871,16 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
 
     if (!mounted) return;
     final localThumbPath = _lastFramePathFor(key);
+    final downloaded = MovieDownloadService.instance.findForVideo(item);
+    final offlinePath = (downloaded != null && downloaded.isCompleted)
+        ? downloaded.playablePath
+        : null;
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => MkvStreamPlayerPage(
           title: item.title,
-          streamUrl: item.streamUrl,
+          streamUrl: offlinePath ?? item.streamUrl,
           fallbackWebUrl: item.watchUrl,
           formatLabel: item.formatBadge,
           progressKey: key,
@@ -881,6 +888,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           thumbnailUrl: item.thumbUrl,
           thumbnailPath: localThumbPath,
           disabledAudioIndices: item.disabledAudioIndices,
+          isOwner: _effectiveOwnerMode,
         ),
       ),
     );
@@ -892,6 +900,61 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
         _savedLinks = updatedSaved;
       });
     }
+  }
+
+  Future<void> _downloadVideoItem(TelegramVideoItem item) async {
+    HapticFeedback.lightImpact();
+    final dlSvc = MovieDownloadService.instance;
+    final existing = dlSvc.findForVideo(item);
+    if (existing != null && (existing.isActive || existing.isCompleted)) {
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const DownloadsPage()),
+      );
+      return;
+    }
+
+    final res = await dlSvc.startVideoDownload(
+      item,
+      customTitle: _friendlyTitle(item),
+    );
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    final accent = res.started ? _kAccent : _kAccentCyan;
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: _kSheetBg,
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: accent.withValues(alpha: 0.45)),
+          ),
+          content: Text(
+            res.message,
+            style: const TextStyle(
+              color: _kTextPrimary,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          action: SnackBarAction(
+            label: 'Downloads',
+            textColor: _kAccent,
+            onPressed: () {
+              if (!mounted) return;
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const DownloadsPage()),
+              );
+            },
+          ),
+        ),
+      );
   }
 
   Future<void> _openBotInTelegram() async {
@@ -1083,6 +1146,16 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                 ),
               ),
               const SizedBox(height: 12),
+              _buildOwnerActionTile(
+                icon: Icons.download_rounded,
+                color: _kAccentCyan,
+                title: 'Download Movie',
+                subtitle: 'Save offline to Downloads/MRDb (continues in background)',
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _downloadVideoItem(item);
+                },
+              ),
               _buildOwnerActionTile(
                 icon: Icons.tune_rounded,
                 color: _kAccent,
@@ -1353,17 +1426,18 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
     final yearMatch = RegExp(r'\b(19\d{2}|20\d{2})\b').firstMatch(source);
     final yearStr = item.year?.toString() ?? yearMatch?.group(0);
 
-    if (progress != null && progress.positionMs >= 3000) {
-      return '${_formatClock(progress.positionMs)} watched';
-    }
-
     final parts = <String>[
       if (yearStr != null) yearStr,
       if (item.language != null && item.language!.trim().isNotEmpty)
         item.language!.trim(),
       if (item.fileSize > 0) TelegramStreamService.formatBytes(item.fileSize),
     ];
-    if (parts.isEmpty) return 'Tap to play';
+    if (parts.isEmpty) {
+      if (progress != null && progress.positionMs >= 3000) {
+        return '${_formatClock(progress.positionMs)} watched';
+      }
+      return 'Tap to play';
+    }
     return parts.join(' • ');
   }
 
@@ -1388,14 +1462,18 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
     final yearText = (item.tmdbYear ?? item.year?.toString() ?? '').trim();
     final overviewText = (item.overview ?? '').trim();
 
+    final isSeries = item.isSeries || item.mediaType == 'tv';
+
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => MoviePreview(
           movieId: tmdbId,
+          isSeries: isSeries,
           initialMovie: {
             'id': tmdbId,
             'title': movieTitle,
+            if (isSeries) 'media_type': 'tv',
             if (hasPoster) 'poster_path': poster,
             if (yearText.isNotEmpty) 'release_date': yearText,
             if (overviewText.isNotEmpty) 'overview': overviewText,
@@ -1490,27 +1568,44 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(14),
-                                  child: Container(
-                                    width: 68,
-                                    height: 98,
-                                    color: _kSurfaceLight,
-                                    child: posterUrl != null
-                                        ? CachedNetworkImage(
-                                            imageUrl: posterUrl,
-                                            fit: BoxFit.cover,
-                                            errorWidget: (_, _, _) => const Icon(
+                                GestureDetector(
+                                  onTap: hasPoster
+                                      ? () {
+                                          HapticFeedback.lightImpact();
+                                          Navigator.push(
+                                            cardCtx,
+                                            MaterialPageRoute(
+                                              builder: (_) => ImageGalleryPage(
+                                                imagePaths: [poster],
+                                                title: movieTitle,
+                                              ),
+                                            ),
+                                          );
+                                        }
+                                      : null,
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: Container(
+                                      width: 68,
+                                      height: 98,
+                                      color: _kSurfaceLight,
+                                      child: posterUrl != null
+                                          ? CachedNetworkImage(
+                                              imageUrl: posterUrl,
+                                              fit: BoxFit.cover,
+                                              errorWidget: (_, _, _) =>
+                                                  const Icon(
+                                                Icons.movie_rounded,
+                                                color: _kTextSecondary,
+                                                size: 28,
+                                              ),
+                                            )
+                                          : const Icon(
                                               Icons.movie_rounded,
                                               color: _kTextSecondary,
                                               size: 28,
                                             ),
-                                          )
-                                        : const Icon(
-                                            Icons.movie_rounded,
-                                            color: _kTextSecondary,
-                                            size: 28,
-                                          ),
+                                    ),
                                   ),
                                 ),
                                 const SizedBox(width: 13),
@@ -1764,7 +1859,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                       if (item.hiddenForUsers)
                         Positioned(
                           left: 8,
-                          bottom: hasProgress ? 9 : 7,
+                          top: 33,
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 7,
@@ -1801,8 +1896,8 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                       // Collection movie info + Owner collection link & options (top-right)
                       if ((item.tmdbId != null && item.tmdbId! > 0) || canDelete)
                         Positioned(
-                          top: 6,
-                          right: 6,
+                          top: 8,
+                          right: 8,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -1813,8 +1908,8 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                   child: Tooltip(
                                     message: 'Movie Info',
                                     child: Container(
-                                      width: 26,
-                                      height: 26,
+                                      width: 28,
+                                      height: 28,
                                       decoration: BoxDecoration(
                                         color: Colors.black.withValues(alpha: 0.76),
                                         shape: BoxShape.circle,
@@ -1825,14 +1920,14 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                       child: const Icon(
                                         Icons.info_outline_rounded,
                                         color: _kAccentCyan,
-                                        size: 14.5,
+                                        size: 15,
                                       ),
                                     ),
                                   ),
                                 ),
                               if (canDelete) ...[
                                 if (item.tmdbId != null && item.tmdbId! > 0)
-                                  const SizedBox(width: 4),
+                                  const SizedBox(width: 5),
                                 GestureDetector(
                                   behavior: HitTestBehavior.opaque,
                                   onTap: () => _addVideoToCollection(item),
@@ -1841,8 +1936,8 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                         ? 'Linked to Movie'
                                         : 'Add to Collection',
                                     child: Container(
-                                      width: 26,
-                                      height: 26,
+                                      width: 28,
+                                      height: 28,
                                       decoration: BoxDecoration(
                                         color: item.tmdbId != null
                                             ? _kAccent.withValues(alpha: 0.92)
@@ -1861,20 +1956,20 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                         color: item.tmdbId != null
                                             ? const Color(0xFF04140F)
                                             : _kTextPrimary,
-                                        size: 14,
+                                        size: 14.5,
                                       ),
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 4),
+                                const SizedBox(width: 5),
                                 GestureDetector(
                                   behavior: HitTestBehavior.opaque,
                                   onTap: () => _showOwnerCardOptionsSheet(item),
                                   child: Tooltip(
                                     message: 'Owner Options',
                                     child: Container(
-                                      width: 26,
-                                      height: 26,
+                                      width: 28,
+                                      height: 28,
                                       decoration: BoxDecoration(
                                         color: Colors.black.withValues(alpha: 0.72),
                                         shape: BoxShape.circle,
@@ -1885,7 +1980,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                       child: const Icon(
                                         Icons.more_horiz_rounded,
                                         color: _kAccent,
-                                        size: 15,
+                                        size: 15.5,
                                       ),
                                     ),
                                   ),
@@ -1894,10 +1989,15 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                             ],
                           ),
                         ),
-                      // Friendly Play chip (bottom-right) leaving scene clear
+                      // Unique Download capsule (bottom-left) + Play chip (bottom-right)
+                      Positioned(
+                        left: 8,
+                        bottom: hasProgress ? 9 : 8,
+                        child: _buildCardDownloadButton(item),
+                      ),
                       Positioned(
                         right: 8,
-                        bottom: hasProgress ? 9 : 7,
+                        bottom: hasProgress ? 9 : 8,
                         child: Container(
                           width: 32,
                           height: 32,
@@ -1939,7 +2039,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                 Expanded(
                   flex: 7,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(11, 7, 11, 10),
+                    padding: const EdgeInsets.fromLTRB(11, 8, 11, 10),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1956,6 +2056,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                           ),
                         ),
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
                             if (hasProgress) ...[
                               Container(
@@ -1993,6 +2094,114 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildCardDownloadButton(TelegramVideoItem item) {
+    return ListenableBuilder(
+      listenable: MovieDownloadService.instance,
+      builder: (context, _) {
+        final dl = MovieDownloadService.instance.findForVideo(item);
+        final isDownloading = dl?.isActive == true;
+        final isPaused = dl?.isPaused == true;
+        final isFailed = dl?.isFailed == true;
+        final isDone = dl?.isCompleted == true && dl?.hasLocalFile == true;
+
+        final Color pillBg;
+        final Color borderColor;
+        final Color fgColor;
+        final String label;
+        final IconData icon;
+
+        if (isDone) {
+          pillBg = _kAccent;
+          borderColor = _kAccent;
+          fgColor = const Color(0xFF04140F);
+          label = 'Offline';
+          icon = Icons.download_done_rounded;
+        } else if (isDownloading) {
+          pillBg = Colors.black.withValues(alpha: 0.84);
+          borderColor = _kAccentCyan.withValues(alpha: 0.85);
+          fgColor = _kAccentCyan;
+          label = dl!.totalBytes > 0 ? '${dl.percentage}%' : '...';
+          icon = Icons.arrow_downward_rounded;
+        } else if (isPaused) {
+          pillBg = Colors.black.withValues(alpha: 0.84);
+          borderColor = _kGoldAccent.withValues(alpha: 0.75);
+          fgColor = _kGoldAccent;
+          label = dl!.totalBytes > 0 ? '${dl.percentage}%' : 'Paused';
+          icon = Icons.pause_rounded;
+        } else if (isFailed) {
+          pillBg = Colors.black.withValues(alpha: 0.84);
+          borderColor = _kDanger.withValues(alpha: 0.75);
+          fgColor = _kDanger;
+          label = 'Retry';
+          icon = Icons.refresh_rounded;
+        } else {
+          pillBg = const Color(0xFF0B0F1A).withValues(alpha: 0.84);
+          borderColor = Colors.white.withValues(alpha: 0.22);
+          fgColor = _kTextPrimary;
+          label = 'Save';
+          icon = Icons.arrow_downward_rounded;
+        }
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _downloadVideoItem(item),
+          child: Tooltip(
+            message: isDone
+                ? 'Downloaded (Downloads/MRDb)'
+                : (isDownloading ? 'Downloading ${dl!.percentage}%' : 'Download Movie'),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              height: 28,
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              decoration: BoxDecoration(
+                color: pillBg,
+                borderRadius: BorderRadius.circular(99),
+                border: Border.all(color: borderColor, width: 1),
+                boxShadow: [
+                  BoxShadow(
+                    color: (isDone
+                            ? _kAccent
+                            : (isDownloading ? _kAccentCyan : Colors.black))
+                        .withValues(alpha: 0.28),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isDownloading)
+                    SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        value: dl!.totalBytes > 0 ? dl.progress : null,
+                        strokeWidth: 2,
+                        color: fgColor,
+                      ),
+                    )
+                  else
+                    Icon(icon, color: fgColor, size: 13.5),
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: fgColor,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -2141,7 +2350,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           crossAxisCount: 2,
           mainAxisSpacing: 12,
           crossAxisSpacing: 12,
-          childAspectRatio: 0.86,
+          childAspectRatio: 0.82,
         ),
         itemBuilder: (_, _) => Container(
           decoration: BoxDecoration(
@@ -2880,6 +3089,56 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               ),
             ),
           ),
+        ListenableBuilder(
+          listenable: MovieDownloadService.instance,
+          builder: (context, _) {
+            final activeCount = MovieDownloadService.instance.activeCount;
+            return IconButton(
+              tooltip: 'Downloads',
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const DownloadsPage()),
+                );
+              },
+              icon: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    Icons.download_for_offline_rounded,
+                    color: activeCount > 0 ? _kAccent : _kTextSecondary,
+                    size: 21,
+                  ),
+                  if (activeCount > 0)
+                    Positioned(
+                      right: -4,
+                      top: -4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1,
+                        ),
+                        decoration: const BoxDecoration(
+                          color: _kAccent,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Text(
+                          '$activeCount',
+                          style: const TextStyle(
+                            color: Color(0xFF04140F),
+                            fontSize: 9,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
         IconButton(
           tooltip: 'Refresh library',
           visualDensity: VisualDensity.compact,
@@ -3177,7 +3436,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               crossAxisCount: 2,
               mainAxisSpacing: 12,
               crossAxisSpacing: 12,
-              childAspectRatio: 0.86,
+              childAspectRatio: 0.82,
             ),
             delegate: SliverChildBuilderDelegate(
               (_, idx) => _buildMovieGridCard(
@@ -3275,7 +3534,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                 crossAxisCount: 2,
                 mainAxisSpacing: 12,
                 crossAxisSpacing: 12,
-                childAspectRatio: 0.86,
+                childAspectRatio: 0.82,
               ),
               delegate: SliverChildBuilderDelegate(
                 (_, idx) => _buildMovieGridCard(

@@ -21,6 +21,8 @@ class StreamNetworkStats {
   final double bytesPerSecond;
   final int bufferedCacheBytes;
   final int totalBytes;
+  final int downloadedBytes;
+  final int cacheServedBytes;
   final String transportLabel;
   final int? lastHttpErrorStatus;
 
@@ -29,6 +31,8 @@ class StreamNetworkStats {
     this.bytesPerSecond = 0,
     this.bufferedCacheBytes = 0,
     this.totalBytes = 0,
+    this.downloadedBytes = 0,
+    this.cacheServedBytes = 0,
     this.transportLabel = '',
     this.lastHttpErrorStatus,
   });
@@ -38,6 +42,8 @@ class StreamNetworkStats {
     double? bytesPerSecond,
     int? bufferedCacheBytes,
     int? totalBytes,
+    int? downloadedBytes,
+    int? cacheServedBytes,
     String? transportLabel,
     int? lastHttpErrorStatus,
     bool clearErrorStatus = false,
@@ -47,12 +53,31 @@ class StreamNetworkStats {
       bytesPerSecond: bytesPerSecond ?? this.bytesPerSecond,
       bufferedCacheBytes: bufferedCacheBytes ?? this.bufferedCacheBytes,
       totalBytes: totalBytes ?? this.totalBytes,
+      downloadedBytes: downloadedBytes ?? this.downloadedBytes,
+      cacheServedBytes: cacheServedBytes ?? this.cacheServedBytes,
       transportLabel: transportLabel ?? this.transportLabel,
       lastHttpErrorStatus: clearErrorStatus
           ? null
           : (lastHttpErrorStatus ?? this.lastHttpErrorStatus),
     );
   }
+
+  static String formatDataBytes(int bytes) {
+    final safe = math.max(0, bytes);
+    if (safe < 1024) return '$safe B';
+    final kb = safe / 1024;
+    if (kb < 1024) return '${kb.toStringAsFixed(kb >= 100 ? 0 : 1)} KB';
+    final mb = kb / 1024;
+    if (mb < 1024) return '${mb.toStringAsFixed(mb >= 100 ? 1 : 2)} MB';
+    final gb = mb / 1024;
+    return '${gb.toStringAsFixed(2)} GB';
+  }
+
+  String formattedDownloaded() => formatDataBytes(downloadedBytes);
+
+  String formattedSaved() => formatDataBytes(cacheServedBytes);
+
+  String formattedTotalFile() => formatDataBytes(totalBytes);
 
   String formattedSpeed() {
     final bps = math.max(0.0, bytesPerSecond);
@@ -80,10 +105,12 @@ class StreamProxyService {
   static const int defaultChunkSize = 1024 * 1024;
   static const int defaultMaxCachedChunks = 24;
   static const int defaultMaxDiskCachedChunks = 512;
+  static const int maxBoundedProbeBytes = 1024 * 1024;
 
   final int chunkSize;
   final int maxCachedChunks;
   final int maxDiskCachedChunks;
+  final int? upstreamSliceBytes;
   final bool enableDiskCache;
 
   final ValueNotifier<StreamNetworkStats> stats =
@@ -91,12 +118,19 @@ class StreamProxyService {
 
   HttpServer? _server;
   HttpClient? _httpClient;
+  HttpClient? _probeClient;
   Uri? _upstreamUri;
   int _totalBytes = 0;
   bool _supportsRanges = false;
   String _contentType = 'video/x-matroska';
   int _focusChunk = 0;
   bool _disposed = false;
+  int _activeEpoch = 0;
+
+  final Set<HttpClientRequest> _activeUpstreamRequests = {};
+  final Set<HttpClientResponse> _activeUpstreamResponses = {};
+  final Set<HttpResponse> _activeLoopbackResponses = {};
+  final Set<void Function()> _activeCancelCallbacks = {};
 
   final LinkedHashMap<int, Uint8List> _ringCache =
       LinkedHashMap<int, Uint8List>();
@@ -104,14 +138,79 @@ class StreamProxyService {
   final Map<int, Future<void>> _pendingDiskWrites = {};
   Directory? _diskCacheDir;
   final List<({DateTime time, int bytes})> _speedSamples = [];
+  int _downloadedBytes = 0;
+  int _cacheServedBytes = 0;
   Timer? _telemetryTimer;
 
   StreamProxyService({
     this.chunkSize = defaultChunkSize,
     this.maxCachedChunks = defaultMaxCachedChunks,
     this.maxDiskCachedChunks = defaultMaxDiskCachedChunks,
+    this.upstreamSliceBytes,
     this.enableDiskCache = true,
   });
+
+  HttpClient _createUpstreamHttpClient() {
+    return runZoned(
+      () => HttpClient()
+        ..maxConnectionsPerHost = 6
+        ..connectionTimeout = const Duration(seconds: 12)
+        ..idleTimeout = const Duration(seconds: 20),
+      zoneValues: const {NetworkService.playerStreamZoneKey: true},
+    );
+  }
+
+  /// Immediately aborts all in-flight upstream requests, sockets, and active
+  /// client stream responses so abandoned seek/playback windows stop at once.
+  void cancelActiveFetches({
+    bool recreateClient = true,
+    bool forceResetPool = true,
+  }) {
+    _activeEpoch++;
+    final hadInFlight = _activeCancelCallbacks.isNotEmpty ||
+        _activeUpstreamRequests.isNotEmpty ||
+        _activeUpstreamResponses.isNotEmpty;
+
+    for (final cancel in _activeCancelCallbacks.toList()) {
+      try {
+        cancel();
+      } catch (_) {}
+    }
+    _activeCancelCallbacks.clear();
+
+    for (final req in _activeUpstreamRequests.toList()) {
+      try {
+        req.abort();
+      } catch (_) {}
+    }
+    _activeUpstreamRequests.clear();
+
+    for (final resp in _activeUpstreamResponses.toList()) {
+      unawaited(
+        resp.detachSocket().then((socket) => socket.destroy()).catchError((_) {}),
+      );
+    }
+    _activeUpstreamResponses.clear();
+
+    for (final clientResp in _activeLoopbackResponses.toList()) {
+      try {
+        unawaited(clientResp.close().catchError((_) {}));
+      } catch (_) {}
+    }
+    _activeLoopbackResponses.clear();
+
+    // Force-close active OS sockets on explicit re-seek so remote servers stop
+    // sending immediately, while preserving warm TLS pool on internal probes.
+    if (forceResetPool && hadInFlight && _httpClient != null) {
+      final oldClient = _httpClient;
+      _httpClient = (!_disposed && recreateClient && _server != null)
+          ? _createUpstreamHttpClient()
+          : null;
+      try {
+        oldClient?.close(force: true);
+      } catch (_) {}
+    }
+  }
 
   bool get isRunning => _server != null && !_disposed;
 
@@ -169,13 +268,8 @@ class StreamProxyService {
       return upstreamUrl;
     }
 
-    _httpClient = runZoned(
-      () => HttpClient()
-        ..maxConnectionsPerHost = 6
-        ..connectionTimeout = const Duration(seconds: 12)
-        ..idleTimeout = const Duration(seconds: 20),
-      zoneValues: const {NetworkService.playerStreamZoneKey: true},
-    );
+    _httpClient = _createUpstreamHttpClient();
+    _probeClient = _createUpstreamHttpClient();
     _upstreamUri = normalizeUpstreamUri(parsed);
 
     if (enableDiskCache && maxDiskCachedChunks > 0) {
@@ -248,10 +342,29 @@ class StreamProxyService {
       final parsedRange = _parseRange(rangeHeader);
       final reqStart = parsedRange?.start ?? 0;
       final explicitEnd = parsedRange?.end;
-      final isSmallProbe = explicitEnd != null &&
-          (explicitEnd - reqStart + 1) <= chunkSize ~/ 2;
+      final isTranscodeUpstream =
+          _upstreamUri?.path.toLowerCase().startsWith('/transcode/') ?? false;
+      final requestedSpan =
+          explicitEnd != null ? (explicitEnd - reqStart + 1) : null;
+      final probeThreshold = math.min(maxBoundedProbeBytes, chunkSize);
+      final isBoundedProbe = requestedSpan != null &&
+          requestedSpan > 0 &&
+          requestedSpan <= probeThreshold;
 
-      // Serve immediately from RAM cache if we already know total length and
+      if (!isBoundedProbe &&
+          (_activeCancelCallbacks.isNotEmpty ||
+              _activeUpstreamRequests.isNotEmpty ||
+              _activeUpstreamResponses.isNotEmpty ||
+              _activeLoopbackResponses.isNotEmpty)) {
+        // Supersede older main stream while preserving warm HTTPS keep-alive sockets.
+        cancelActiveFetches(forceResetPool: false);
+      }
+      final epoch = _activeEpoch;
+      if (!isBoundedProbe) {
+        _activeLoopbackResponses.add(response);
+      }
+
+      // Serve immediately from RAM/disk cache if we already know total length and
       // the starting chunk is cached.
       if (_supportsRanges && _totalBytes > 0) {
         if (reqStart < 0 || reqStart >= _totalBytes) {
@@ -292,6 +405,8 @@ class StreamProxyService {
               reqStart,
               resolvedEnd,
               initialResponse: null,
+              epoch: epoch,
+              ignoreEpoch: isBoundedProbe,
             ),
           );
           await response.close();
@@ -299,13 +414,29 @@ class StreamProxyService {
         }
       }
 
-      // Open upstream connection immediately (0 extra probe round-trip).
+      final sliceCap = upstreamSliceBytes;
+      final initialMaxEnd = sliceCap != null && sliceCap > 0
+          ? reqStart + sliceCap - 1
+          : null;
+      final initialUpstreamEnd = explicitEnd != null
+          ? (initialMaxEnd != null
+              ? math.min(explicitEnd, initialMaxEnd)
+              : explicitEnd)
+          : (isTranscodeUpstream ? null : initialMaxEnd);
+
+      // Open upstream stream immediately (open-ended continuous pipe like web browsers,
+      // paused cleanly via TCP backpressure at mpv's 10s buffer cap).
       final opened = await _openUpstreamResponse(
         start: reqStart,
-        end: isSmallProbe ? explicitEnd : explicitEnd,
-        sendRangeHeader: rangeHeader != null || _supportsRanges,
+        end: initialUpstreamEnd,
+        sendRangeHeader: !isTranscodeUpstream,
+        epoch: epoch,
+        useProbeClient: isBoundedProbe,
+        ignoreEpoch: isBoundedProbe,
       );
-      if (opened == null) {
+      if (opened == null ||
+          (!isBoundedProbe && epoch != _activeEpoch) ||
+          _disposed) {
         response.statusCode = HttpStatus.badGateway;
         await response.close();
         return;
@@ -336,7 +467,7 @@ class StreamProxyService {
 
       _writeStreamHeaders(
         response,
-        hasRange: isPartial,
+        hasRange: rangeHeader != null && isPartial,
         start: streamStart,
         end: streamEnd,
         totalBytes: _totalBytes > 0 ? _totalBytes : null,
@@ -349,6 +480,8 @@ class StreamProxyService {
           streamStart,
           streamEnd,
           initialResponse: upResp,
+          epoch: epoch,
+          ignoreEpoch: isBoundedProbe,
         ),
       );
       await response.close();
@@ -356,11 +489,13 @@ class StreamProxyService {
       try {
         await response.close();
       } catch (_) {}
+    } finally {
+      _activeLoopbackResponses.remove(response);
     }
   }
 
   Future<void> _handleHead(HttpResponse response, String? rangeHeader) async {
-    final client = _httpClient;
+    final client = _probeClient ?? _httpClient;
     final uri = _upstreamUri;
     if (client == null || uri == null) {
       response.statusCode = HttpStatus.serviceUnavailable;
@@ -496,16 +631,29 @@ class StreamProxyService {
     required int start,
     required int? end,
     required bool sendRangeHeader,
+    required int epoch,
+    bool useProbeClient = false,
+    bool ignoreEpoch = false,
   }) async {
-    final client = _httpClient;
+    final client = useProbeClient ? (_probeClient ?? _httpClient) : _httpClient;
     final uri = _upstreamUri;
-    if (client == null || uri == null || _disposed) return null;
+    bool isStale() => _disposed || (!ignoreEpoch && epoch != _activeEpoch);
+    if (client == null || uri == null || isStale()) {
+      return null;
+    }
 
     const maxAttempts = 3;
-    for (var attempt = 0; attempt < maxAttempts && !_disposed; attempt++) {
+    for (var attempt = 0; attempt < maxAttempts && !isStale(); attempt++) {
       HttpClientRequest? req;
       try {
         req = await client.getUrl(uri).timeout(const Duration(seconds: 12));
+        if (isStale()) {
+          req.abort();
+          return null;
+        }
+        if (!useProbeClient) {
+          _activeUpstreamRequests.add(req);
+        }
         req.followRedirects = true;
         req.headers.set(HttpHeaders.userAgentHeader, 'MRDb/1.0');
         req.headers.set(
@@ -519,24 +667,37 @@ class StreamProxyService {
           req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-');
         }
         final resp = await req.close().timeout(const Duration(seconds: 18));
+        if (!useProbeClient) {
+          _activeUpstreamRequests.remove(req);
+        }
+        if (isStale()) {
+          unawaited(
+            resp.detachSocket().then((s) => s.destroy()).catchError((_) {}),
+          );
+          return null;
+        }
         if (resp.statusCode >= 500 && attempt < maxAttempts - 1) {
           await resp.drain<void>();
-          if (!_disposed) {
+          if (!isStale()) {
             stats.value = stats.value.copyWith(
               phase: StreamConnectionPhase.retrying,
             );
+            await Future<void>.delayed(
+              Duration(milliseconds: 250 * (attempt + 1)),
+            );
+            continue;
           }
-          await Future<void>.delayed(
-            Duration(milliseconds: 250 * (attempt + 1)),
-          );
-          continue;
+          return null;
         }
         return (response: resp, request: req);
       } catch (_) {
+        if (req != null && !useProbeClient) {
+          _activeUpstreamRequests.remove(req);
+        }
         try {
           req?.abort();
         } catch (_) {}
-        if (attempt < maxAttempts - 1 && !_disposed) {
+        if (attempt < maxAttempts - 1 && !isStale()) {
           stats.value = stats.value.copyWith(
             phase: StreamConnectionPhase.retrying,
           );
@@ -553,20 +714,26 @@ class StreamProxyService {
     int start,
     int? end, {
     required HttpClientResponse? initialResponse,
+    required int epoch,
+    bool ignoreEpoch = false,
   }) async* {
     var cursor = start;
     HttpClientResponse? currentResp = initialResponse;
     var reconnectCount = 0;
     const maxMidStreamReconnects = 4;
 
-    while (!_disposed && (end == null || cursor <= end)) {
+    bool isStale() => _disposed || (!ignoreEpoch && epoch != _activeEpoch);
+
+    while (!isStale() && (end == null || cursor <= end)) {
       if (_supportsRanges && _totalBytes > 0) {
         final chunkIdx = cursor ~/ chunkSize;
         _focusChunk = chunkIdx;
         final cached = await _getCachedChunk(chunkIdx);
+        if (isStale()) break;
         if (cached != null) {
-          // Discard any open upstream stream if we jumped inside cached RAM.
+          // Discard any open upstream stream if we jumped inside cached RAM/disk.
           if (currentResp != null) {
+            _activeUpstreamResponses.remove(currentResp);
             unawaited(
               currentResp
                   .detachSocket()
@@ -582,6 +749,13 @@ class StreamProxyService {
                 ? math.min(end - cursor + 1, cached.length - sliceStart)
                 : cached.length - sliceStart;
             if (maxRemaining > 0) {
+              _cacheServedBytes += maxRemaining;
+              if (!_disposed) {
+                stats.value = stats.value.copyWith(
+                  cacheServedBytes: _cacheServedBytes,
+                  totalBytes: _totalBytes,
+                );
+              }
               yield sliceStart == 0 && maxRemaining == cached.length
                   ? cached
                   : Uint8List.sublistView(
@@ -597,12 +771,26 @@ class StreamProxyService {
       }
 
       if (currentResp == null) {
+        final sliceCap = upstreamSliceBytes;
+        final maxSliceEnd = sliceCap != null && sliceCap > 0
+            ? cursor + sliceCap - 1
+            : null;
+        final sliceEnd = end != null
+            ? (maxSliceEnd != null ? math.min(end, maxSliceEnd) : end)
+            : (maxSliceEnd != null
+                ? (_totalBytes > 0
+                    ? math.min(_totalBytes - 1, maxSliceEnd)
+                    : maxSliceEnd)
+                : (_totalBytes > 0 ? _totalBytes - 1 : null));
         final opened = await _openUpstreamResponse(
           start: cursor,
-          end: end,
+          end: sliceEnd,
           sendRangeHeader: _supportsRanges,
+          epoch: epoch,
+          useProbeClient: ignoreEpoch,
+          ignoreEpoch: ignoreEpoch,
         );
-        if (opened == null) break;
+        if (opened == null || isStale()) break;
         currentResp = opened.response;
         if (currentResp.statusCode >= 400) {
           await currentResp.drain<void>();
@@ -611,7 +799,7 @@ class StreamProxyService {
         }
       }
 
-      if (!_disposed && stats.value.phase == StreamConnectionPhase.retrying) {
+      if (!isStale() && stats.value.phase == StreamConnectionPhase.retrying) {
         stats.value = stats.value.copyWith(
           phase: StreamConnectionPhase.streaming,
         );
@@ -627,13 +815,19 @@ class StreamProxyService {
       }
 
       var streamErrored = false;
-      var completedCleanly = false;
       final pendingResp = currentResp;
       currentResp = null;
+      if (!ignoreEpoch) {
+        _activeUpstreamResponses.add(pendingResp);
+      }
       try {
-        await for (final packet
-            in pendingResp.timeout(const Duration(seconds: 25))) {
-          if (_disposed) break;
+        await for (final packet in _readUpstreamPackets(
+          pendingResp,
+          epoch,
+          trackForCancel: !ignoreEpoch,
+          ignoreEpoch: ignoreEpoch,
+        )) {
+          if (isStale()) break;
           if (packet.isEmpty) continue;
 
           _recordBandwidth(packet.length);
@@ -647,8 +841,10 @@ class StreamProxyService {
             }
           }
 
-          // Feed packet immediately to mpv with ZERO chunk blocking.
+          // Feed packet immediately to mpv; async* suspends here when mpv pauses at 10s buffer.
           yield toEmit;
+
+          if (isStale()) break;
 
           if (_supportsRanges) {
             _focusChunk = cursor ~/ chunkSize;
@@ -690,44 +886,30 @@ class StreamProxyService {
           cursor += toEmit.length;
           reconnectCount = 0;
           if (end != null && cursor > end) {
-            completedCleanly = true;
             break;
           }
-        }
-        if (!_disposed &&
-            (!_supportsRanges ||
-                end == null ||
-                cursor > end ||
-                (_totalBytes > 0 && cursor >= _totalBytes))) {
-          completedCleanly = true;
         }
       } catch (_) {
         streamErrored = true;
       } finally {
-        if (!completedCleanly) {
-          unawaited(
-            pendingResp
-                .detachSocket()
-                .then((socket) => socket.destroy())
-                .catchError((_) {}),
-          );
-        }
+        _activeUpstreamResponses.remove(pendingResp);
       }
 
-      if (_disposed) break;
+      if (isStale()) break;
       if (!_supportsRanges) break;
       if (end != null && cursor > end) break;
       if (_totalBytes > 0 && cursor >= _totalBytes) break;
 
-      // Retry seamlessly from exact cursor if network hiccuped mid-stream.
-      if (streamErrored || (end == null && _totalBytes > 0 && cursor < _totalBytes)) {
+      if (streamErrored) {
         if (reconnectCount >= maxMidStreamReconnects) break;
         reconnectCount++;
         stats.value = stats.value.copyWith(phase: StreamConnectionPhase.retrying);
         await Future<void>.delayed(Duration(milliseconds: 250 * reconnectCount));
+        if (isStale()) break;
         continue;
       }
-      break;
+      // Bounded slice finished cleanly; loop to fetch next slice on demand.
+      continue;
     }
   }
 
@@ -787,14 +969,28 @@ class StreamProxyService {
     _ringCache[chunkIdx] = data;
 
     while (_ringCache.length > maxCachedChunks) {
+      final tailStartIdx =
+          _totalBytes > 0 ? math.max(0, (_totalBytes ~/ chunkSize) - 1) : -1;
+      bool isPinnedHeaderOrCue(int key) =>
+          key <= 1 || (tailStartIdx > 1 && key >= tailStartIdx);
+
       int? victim;
       var worstDist = -1;
       for (final key in _ringCache.keys) {
+        if (isPinnedHeaderOrCue(key)) continue;
         if (key < _focusChunk - 4) {
           final d = _focusChunk - key;
           if (d > worstDist) {
             worstDist = d;
             victim = key;
+          }
+        }
+      }
+      if (victim == null) {
+        for (final key in _ringCache.keys) {
+          if (!isPinnedHeaderOrCue(key)) {
+            victim = key;
+            break;
           }
         }
       }
@@ -856,9 +1052,129 @@ class StreamProxyService {
     } catch (_) {}
   }
 
+  Stream<List<int>> _readUpstreamPackets(
+    HttpClientResponse resp,
+    int epoch, {
+    bool trackForCancel = true,
+    bool ignoreEpoch = false,
+  }) {
+    final controller = StreamController<List<int>>();
+    StreamSubscription<List<int>>? sub;
+    Timer? idleTimer;
+    var finished = false;
+    bool isStale() => _disposed || (!ignoreEpoch && epoch != _activeEpoch);
+
+    void abortStream([Object? error]) {
+      if (finished) return;
+      finished = true;
+      idleTimer?.cancel();
+      idleTimer = null;
+      _activeCancelCallbacks.remove(abortStream);
+      _activeUpstreamResponses.remove(resp);
+      if (sub != null) {
+        final activeSub = sub!;
+        sub = null;
+        unawaited(activeSub.cancel().catchError((_) {}));
+      } else {
+        unawaited(
+          resp.detachSocket().then((s) => s.destroy()).catchError((_) {}),
+        );
+      }
+      if (!controller.isClosed) {
+        if (error != null) {
+          controller.addError(error);
+        }
+        unawaited(controller.close());
+      }
+    }
+
+    void resetIdleTimer() {
+      idleTimer?.cancel();
+      idleTimer = Timer(const Duration(seconds: 25), () {
+        abortStream(TimeoutException('Upstream stream timed out'));
+      });
+    }
+
+    controller.onListen = () {
+      if (isStale()) {
+        abortStream();
+        return;
+      }
+      if (trackForCancel) {
+        _activeCancelCallbacks.add(abortStream);
+      }
+      resetIdleTimer();
+      sub = resp.listen(
+        (chunk) {
+          if (isStale()) {
+            abortStream();
+            return;
+          }
+          resetIdleTimer();
+          if (!controller.isClosed) {
+            controller.add(chunk);
+          }
+        },
+        onError: (Object e, StackTrace st) {
+          if (finished) return;
+          finished = true;
+          idleTimer?.cancel();
+          _activeCancelCallbacks.remove(abortStream);
+          _activeUpstreamResponses.remove(resp);
+          if (!controller.isClosed) {
+            controller.addError(e, st);
+            unawaited(controller.close());
+          }
+        },
+        onDone: () {
+          if (finished) return;
+          finished = true;
+          idleTimer?.cancel();
+          _activeCancelCallbacks.remove(abortStream);
+          _activeUpstreamResponses.remove(resp);
+          if (!controller.isClosed) {
+            unawaited(controller.close());
+          }
+        },
+        cancelOnError: true,
+      );
+    };
+
+    controller.onPause = () {
+      idleTimer?.cancel();
+      sub?.pause();
+    };
+    controller.onResume = () {
+      if (!finished) {
+        resetIdleTimer();
+        sub?.resume();
+      }
+    };
+    controller.onCancel = () async {
+      idleTimer?.cancel();
+      _activeCancelCallbacks.remove(abortStream);
+      _activeUpstreamResponses.remove(resp);
+      final activeSub = sub;
+      sub = null;
+      finished = true;
+      if (activeSub != null) {
+        await activeSub.cancel().catchError((_) {});
+      }
+    };
+
+    return controller.stream;
+  }
+
   void _recordBandwidth(int bytes) {
     if (bytes <= 0) return;
     _speedSamples.add((time: DateTime.now(), bytes: bytes));
+    _downloadedBytes += bytes;
+    if (!_disposed) {
+      stats.value = stats.value.copyWith(
+        downloadedBytes: _downloadedBytes,
+        totalBytes: _totalBytes,
+      );
+    }
   }
 
   void _publishTelemetry() {
@@ -893,10 +1209,13 @@ class StreamProxyService {
       bytesPerSecond: bytesPerSec,
       bufferedCacheBytes: cacheBytes,
       totalBytes: _totalBytes,
+      downloadedBytes: _downloadedBytes,
+      cacheServedBytes: _cacheServedBytes,
     );
   }
 
   Future<void> stop() async {
+    cancelActiveFetches(recreateClient: false);
     _telemetryTimer?.cancel();
     _telemetryTimer = null;
     _ringCache.clear();
@@ -917,7 +1236,18 @@ class StreamProxyService {
     }
     _speedSamples.clear();
     _totalBytes = 0;
+    _downloadedBytes = 0;
+    _cacheServedBytes = 0;
     _supportsRanges = false;
+    if (!_disposed) {
+      stats.value = stats.value.copyWith(
+        bytesPerSecond: 0,
+        bufferedCacheBytes: 0,
+        totalBytes: 0,
+        downloadedBytes: 0,
+        cacheServedBytes: 0,
+      );
+    }
 
     final server = _server;
     _server = null;
@@ -932,6 +1262,14 @@ class StreamProxyService {
     if (client != null) {
       try {
         client.close(force: true);
+      } catch (_) {}
+    }
+
+    final probeClient = _probeClient;
+    _probeClient = null;
+    if (probeClient != null) {
+      try {
+        probeClient.close(force: true);
       } catch (_) {}
     }
   }

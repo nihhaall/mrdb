@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Adaptive Low-Data HLS Player</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <h1>Adaptive Low-Data HLS Streamer</h1>
+        <p class="subtitle">2s keyframe segments &bull; Strict 10s forward buffer &bull; Instant seek abort</p>
+      </div>
+      <div class="source-controls">
+        <select id="videoSelect" aria-label="Transcoded Videos">
+          <option value="">Select transcoded video...</option>
+        </select>
+        <input
+          id="manifestInput"
+          type="url"
+          placeholder="/hls/demo/master.m3u8 or https://.../master.m3u8"
+          aria-label="HLS manifest URL"
+        />
+        <button id="loadBtn" type="button" class="btn btn-primary">Load</button>
+      </div>
+    </header>
+
+    <section class="player-card">
+      <div class="video-wrap">
+        <video id="video" playsinline preload="metadata" controls></video>
+      </div>
+
+      <div class="controls-bar">
+        <div class="control-group">
+          <span class="label">Quality</span>
+          <div id="qualityButtons" class="pill-group" role="group" aria-label="Quality selection">
+            <button type="button" class="pill active" data-quality="auto">Auto</button>
+            <button type="button" class="pill" data-quality="360">360p</button>
+            <button type="button" class="pill" data-quality="480">480p</button>
+            <button type="button" class="pill" data-quality="720">720p</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <button id="dataSaverBtn" type="button" class="btn btn-toggle" aria-pressed="false">
+            <span class="dot"></span>
+            Data Saver: <strong id="dataSaverLabel">OFF</strong>
+          </button>
+          <button id="resetStatsBtn" type="button" class="btn btn-ghost">Reset Counter</button>
+        </div>
+      </div>
+
+      <section class="telemetry-panel" aria-label="Live Telemetry">
+        <div class="stat">
+          <span class="stat-label">Active Quality</span>
+          <strong id="statQuality" class="stat-value accent">—</strong>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Buffered Ahead</span>
+          <strong id="statBuffer" class="stat-value">0.0s / 10.0s</strong>
+          <span id="statFetchState" class="badge badge-idle">Idle</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Total Data Consumed</span>
+          <strong id="statData" class="stat-value">0.00 MB</strong>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Cancelled / Aborted</span>
+          <strong id="statAborted" class="stat-value warn">0</strong>
+        </div>
+      </section>
+    </section>
+
+    <section id="emptyHint" class="hint-banner" hidden>
+      No transcoded videos found yet in <code>media/hls/</code>. Run
+      <code>node scripts/transcode.js media/input/your-video.mp4 demo</code>
+      or paste any <code>.m3u8</code> URL above to stream.
+    </section>
+  </main>
+
+  <script src="/player.js"></script>
+</body>
+</html>

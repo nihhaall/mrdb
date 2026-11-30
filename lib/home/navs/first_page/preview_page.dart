@@ -11,6 +11,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rating/flutter_rating.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
+import 'package:mrdb/home/navs/downloads_page.dart';
+import 'package:mrdb/services/movie_download_service.dart';
 import 'package:mrdb/services/movie_song_verifier.dart';
 import 'package:mrdb/services/network_service.dart';
 import 'package:mrdb/services/release_notification_service.dart';
@@ -45,6 +47,7 @@ class MoviePreview extends StatefulWidget {
   final String? heroTag;
   final String? titleHeroTag;
   final String? backdropHeroTag;
+  final bool isSeries;
 
   const MoviePreview({
     super.key,
@@ -58,6 +61,7 @@ class MoviePreview extends StatefulWidget {
     this.heroTag,
     this.titleHeroTag,
     this.backdropHeroTag,
+    this.isSeries = false,
   });
 
   @override
@@ -1100,11 +1104,25 @@ class _MoviePreviewState extends State<MoviePreview>
     );
   }
 
+  bool get _isTvSeries =>
+      widget.isSeries ||
+      (movi['media_type']?.toString().toLowerCase() == 'tv') ||
+      (widget.initialMovie?['media_type']?.toString().toLowerCase() == 'tv') ||
+      (movi['first_air_date'] != null &&
+          movi['release_date'] == null &&
+          movi['name'] != null);
+
+  String get _tmdbMediaSegment => _isTvSeries ? 'tv' : 'movie';
+
   Future<void> getMovieDetails() async {
+    final seg = _tmdbMediaSegment;
+    final append = _isTvSeries
+        ? 'content_ratings,translations,watch/providers,images'
+        : 'release_dates,translations,watch/providers,images';
     final detailsPath =
-        '/3/movie/${widget.movieId}?api_key=${AppConstants.apiKey}&language=en&append_to_response=release_dates,translations,watch/providers,images&include_image_language=en,null';
+        '/3/$seg/${widget.movieId}?api_key=${AppConstants.apiKey}&language=en&append_to_response=$append&include_image_language=en,null';
     final castPath =
-        '/3/movie/${widget.movieId}/credits?api_key=${AppConstants.apiKey}&language=en';
+        '/3/$seg/${widget.movieId}/credits?api_key=${AppConstants.apiKey}&language=en';
 
     if (mounted) {
       setState(() {
@@ -1158,6 +1176,16 @@ class _MoviePreviewState extends State<MoviePreview>
         final Map<String, dynamic> response = Map<String, dynamic>.from(
           responses[0] as Map,
         );
+        if (_isTvSeries) {
+          response['title'] ??= response['name'];
+          response['original_title'] ??= response['original_name'];
+          response['release_date'] ??= response['first_air_date'];
+          if (response['runtime'] == null &&
+              response['episode_run_time'] is List &&
+              (response['episode_run_time'] as List).isNotEmpty) {
+            response['runtime'] = (response['episode_run_time'] as List).first;
+          }
+        }
         var genresList = response['genres'] as List? ?? [];
         final fetchedGenres = genresList
             .map((item) => item['name'].toString())
@@ -1593,7 +1621,7 @@ class _MoviePreviewState extends State<MoviePreview>
   Future<void> getReviews() async {
     try {
       final data = await NetworkService.instance.getTmdbJson(
-        '/3/movie/${widget.movieId}/reviews?api_key=${AppConstants.apiKey}',
+        '/3/$_tmdbMediaSegment/${widget.movieId}/reviews?api_key=${AppConstants.apiKey}',
         timeout: const Duration(seconds: 12),
         maxAttempts: 2,
       );
@@ -1750,7 +1778,7 @@ class _MoviePreviewState extends State<MoviePreview>
     try {
       _videoFailureType = NetworkFailureType.none;
       final data = await NetworkService.instance.getTmdbJson(
-        '/3/movie/${widget.movieId}/videos?api_key=${AppConstants.apiKey}&include_video_language=$languages',
+        '/3/$_tmdbMediaSegment/${widget.movieId}/videos?api_key=${AppConstants.apiKey}&include_video_language=$languages',
         timeout: const Duration(seconds: 12),
         maxAttempts: 2,
       );
@@ -2504,35 +2532,67 @@ class _MoviePreviewState extends State<MoviePreview>
                                                     ),
                                                   ],
                                                 ),
-                                                child: ClipRRect(
-                                                  borderRadius:
-                                                      BorderRadius.circular(13),
-                                                  child: CachedNetworkImage(
-                                                    key: ValueKey(
-                                                      'preview_poster_${poster}_$_imageRetryEpoch',
-                                                    ),
-                                                    imageUrl: poster,
-                                                    fit: BoxFit.cover,
-                                                    placeholder:
-                                                        (context, url) =>
-                                                            Container(
-                                                      color: const Color(
-                                                        0xFF181824,
-                                                      ),
-                                                    ),
-                                                    errorWidget: (
+                                                child: GestureDetector(
+                                                  onTap: () {
+                                                    final rawPoster =
+                                                        (movi['poster_path'] ??
+                                                                widget.posterPath)
+                                                            ?.toString()
+                                                            .trim();
+                                                    final target = (rawPoster !=
+                                                                null &&
+                                                            rawPoster
+                                                                .isNotEmpty &&
+                                                            rawPoster != 'null')
+                                                        ? rawPoster
+                                                        : poster;
+                                                    if (target.isEmpty) return;
+                                                    HapticFeedback.lightImpact();
+                                                    Navigator.push(
                                                       context,
-                                                      url,
-                                                      error,
-                                                    ) =>
-                                                        Container(
-                                                      color: const Color(
-                                                        0xFF181824,
+                                                      MaterialPageRoute(
+                                                        builder: (_) =>
+                                                            ImageGalleryPage(
+                                                          imagePaths: [target],
+                                                          title: (movi['title'] ??
+                                                                  movi['name'] ??
+                                                                  widget.title ??
+                                                                  'Poster')
+                                                              .toString(),
+                                                        ),
                                                       ),
-                                                      child: const Icon(
-                                                        Icons
-                                                            .broken_image_rounded,
-                                                        color: Colors.white38,
+                                                    );
+                                                  },
+                                                  child: ClipRRect(
+                                                    borderRadius:
+                                                        BorderRadius.circular(13),
+                                                    child: CachedNetworkImage(
+                                                      key: ValueKey(
+                                                        'preview_poster_${poster}_$_imageRetryEpoch',
+                                                      ),
+                                                      imageUrl: poster,
+                                                      fit: BoxFit.cover,
+                                                      placeholder:
+                                                          (context, url) =>
+                                                              Container(
+                                                        color: const Color(
+                                                          0xFF181824,
+                                                        ),
+                                                      ),
+                                                      errorWidget: (
+                                                        context,
+                                                        url,
+                                                        error,
+                                                      ) =>
+                                                          Container(
+                                                        color: const Color(
+                                                          0xFF181824,
+                                                        ),
+                                                        child: const Icon(
+                                                          Icons
+                                                              .broken_image_rounded,
+                                                          color: Colors.white38,
+                                                        ),
                                                       ),
                                                     ),
                                                   ),
@@ -4286,12 +4346,16 @@ class _MoviePreviewState extends State<MoviePreview>
             ? item.thumbUrl
             : fallbackThumb;
     final key = TelegramStreamService.progressKeyFor(item);
+    final downloaded = MovieDownloadService.instance.findForVideo(item);
+    final offlinePath = (downloaded != null && downloaded.isCompleted)
+        ? downloaded.playablePath
+        : null;
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => MkvStreamPlayerPage(
           title: item.metadataEdited ? item.title : item.fileName,
-          streamUrl: item.streamUrl,
+          streamUrl: offlinePath ?? item.streamUrl,
           fallbackWebUrl: item.watchUrl,
           formatLabel: item.formatBadge,
           progressKey: key,
@@ -4299,10 +4363,110 @@ class _MoviePreviewState extends State<MoviePreview>
           thumbnailUrl: playerThumbUrl,
           thumbnailPath: localThumbPath,
           disabledAudioIndices: item.disabledAudioIndices,
+          isOwner: _isOwner,
         ),
       ),
     );
     await _fetchMatchingBotVideos(force: true);
+  }
+
+  Future<void> _downloadLinkedBotVideo(TelegramVideoItem item) async {
+    HapticFeedback.lightImpact();
+    final dlSvc = MovieDownloadService.instance;
+    final existing = dlSvc.findForVideo(item);
+    if (existing != null && (existing.isActive || existing.isCompleted)) {
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const DownloadsPage()),
+      );
+      return;
+    }
+
+    final fallbackThumb = _resolveFallbackTmdbThumb();
+    final displayTitle = item.metadataEdited
+        ? item.title
+        : TelegramStreamService.cleanSearchTitle(item.fileName);
+    final res = await dlSvc.startVideoDownload(
+      item,
+      customTitle: displayTitle.isNotEmpty ? displayTitle : item.fileName,
+      fallbackThumbUrl: fallbackThumb,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xFF171C2A),
+          content: Text(
+            res.message,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          action: SnackBarAction(
+            label: 'Downloads',
+            textColor: const Color(0xFF00E5A0),
+            onPressed: () {
+              if (!mounted) return;
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const DownloadsPage()),
+              );
+            },
+          ),
+        ),
+      );
+  }
+
+  Widget _buildQuickDownloadButton(TelegramVideoItem item) {
+    return ListenableBuilder(
+      listenable: MovieDownloadService.instance,
+      builder: (context, _) {
+        final dl = MovieDownloadService.instance.findForVideo(item);
+        final isDownloading = dl?.isActive == true;
+        final isDone = dl?.isCompleted == true && dl?.hasLocalFile == true;
+
+        return InkWell(
+          borderRadius: BorderRadius.circular(99),
+          onTap: () => _downloadLinkedBotVideo(item),
+          child: Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: isDone
+                  ? const Color(0xFF00E5A0).withValues(alpha: 0.22)
+                  : Colors.white.withValues(alpha: 0.08),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: (isDone || isDownloading)
+                    ? const Color(0xFF00E5A0).withValues(alpha: 0.6)
+                    : Colors.white.withValues(alpha: 0.14),
+              ),
+            ),
+            child: isDownloading
+                ? Padding(
+                    padding: const EdgeInsets.all(7),
+                    child: CircularProgressIndicator(
+                      value: dl!.totalBytes > 0 ? dl.progress : null,
+                      strokeWidth: 2,
+                      color: const Color(0xFF00E5A0),
+                    ),
+                  )
+                : Icon(
+                    isDone
+                        ? Icons.download_done_rounded
+                        : Icons.download_rounded,
+                    color: isDone ? const Color(0xFF00E5A0) : Colors.white,
+                    size: 18,
+                  ),
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildQuickStreamThumb(
@@ -4682,6 +4846,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                   ],
                                 ),
                               ),
+                              const SizedBox(width: 6),
+                              _buildQuickDownloadButton(item),
                               const SizedBox(width: 6),
                               if (_isOwner)
                                 Column(

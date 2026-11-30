@@ -1,0 +1,14 @@
+{
+  "name": "adaptive-hls-streaming-system",
+  "version": "1.0.0",
+  "description": "Low-data, 2s-segment fast-seek adaptive HLS streaming pipeline, server, and hls.js player",
+  "private": true,
+  "scripts": {
+    "start": "node server/server.js",
+    "transcode": "node scripts/transcode.js",
+    "test": "node test/server.test.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

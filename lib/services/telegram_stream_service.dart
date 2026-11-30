@@ -111,6 +111,8 @@ class TelegramVideoItem {
   final String? tmdbTitle;
   final String? tmdbPoster;
   final String? tmdbYear;
+  final String? mediaType;
+  final bool isSeries;
   final int? year;
   final String? quality;
   final String? language;
@@ -136,6 +138,8 @@ class TelegramVideoItem {
     this.tmdbTitle,
     this.tmdbPoster,
     this.tmdbYear,
+    this.mediaType,
+    this.isSeries = false,
     this.year,
     this.quality,
     this.language,
@@ -178,6 +182,8 @@ class TelegramVideoItem {
     String? tmdbTitle,
     String? tmdbPoster,
     String? tmdbYear,
+    String? mediaType,
+    bool? isSeries,
     bool? metadataEdited,
     bool? hiddenForUsers,
     List<int>? disabledAudioIndices,
@@ -195,6 +201,8 @@ class TelegramVideoItem {
       tmdbTitle: clearTmdb ? null : (tmdbTitle ?? this.tmdbTitle),
       tmdbPoster: clearTmdb ? null : (tmdbPoster ?? this.tmdbPoster),
       tmdbYear: clearTmdb ? null : (tmdbYear ?? this.tmdbYear),
+      mediaType: clearTmdb ? null : (mediaType ?? this.mediaType),
+      isSeries: clearTmdb ? false : (isSeries ?? this.isSeries),
       year: clearYear ? null : (year ?? this.year),
       quality: quality ?? this.quality,
       language: language ?? this.language,
@@ -283,6 +291,13 @@ class TelegramVideoItem {
 
     final metadataEdited = json['metadata_edited'] == true;
     final rawTitle = (json['title'] ?? '').toString().trim();
+    final mediaType = cleanOptStr(json['media_type'])?.toLowerCase();
+    final hasSeriesFlag = json['is_series'] == true || mediaType == 'tv';
+    final looksLikeSeries = RegExp(
+      r'\b(?:S\d{1,2}\s*[-._ ]?\s*E\d{1,3}|Season\s*\d{1,2})\b',
+      caseSensitive: false,
+    ).hasMatch('$fileName $rawTitle');
+    final isSeries = hasSeriesFlag || (mediaType == null && looksLikeSeries);
 
     return TelegramVideoItem(
       msgId: msgId,
@@ -298,6 +313,8 @@ class TelegramVideoItem {
       tmdbTitle: cleanOptStr(json['tmdb_title']),
       tmdbPoster: cleanOptStr(json['tmdb_poster']),
       tmdbYear: cleanOptStr(json['tmdb_year']),
+      mediaType: mediaType ?? (isSeries ? 'tv' : null),
+      isSeries: isSeries,
       year: year,
       quality: cleanOptStr(json['quality']),
       language: cleanOptStr(json['language']),
@@ -325,6 +342,8 @@ class TelegramVideoItem {
         'tmdb_title': tmdbTitle,
         'tmdb_poster': tmdbPoster,
         'tmdb_year': tmdbYear,
+        'media_type': mediaType,
+        'is_series': isSeries,
         'year': year,
         'quality': quality,
         'language': language,
@@ -1090,40 +1109,167 @@ class TelegramStreamService {
       'MovieName (Year) Language Quality, like "OM (2026) Tamil" or "OM (2026) Tamil 1080p". '
       'For series, include Season and Episode like "Breaking Bad S02E05 (2009) English 1080p".';
 
-  /// Returns the owner-configured Google Gemini API key, if any.
-  Future<String?> getGeminiApiKey() async {
+  Future<void> _cacheAiSettingsLocally({
+    required String key,
+    required String prompt,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    final key = prefs.getString(_geminiApiKeyPref)?.trim();
-    return (key != null && key.isNotEmpty) ? key : null;
-  }
-
-  /// Saves or clears the owner's Google Gemini API key.
-  Future<void> setGeminiApiKey(String? key) async {
-    final prefs = await SharedPreferences.getInstance();
-    final trimmed = key?.trim() ?? '';
-    if (trimmed.isEmpty) {
+    final trimmedKey = key.trim();
+    if (trimmedKey.isEmpty) {
       await prefs.remove(_geminiApiKeyPref);
     } else {
-      await prefs.setString(_geminiApiKeyPref, trimmed);
+      await prefs.setString(_geminiApiKeyPref, trimmedKey);
     }
-  }
-
-  /// Returns the owner's AI prompt preset, falling back to [defaultAiPromptPreset].
-  Future<String> getAiPromptPreset() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_aiPromptPresetPref)?.trim();
-    return (saved != null && saved.isNotEmpty) ? saved : defaultAiPromptPreset;
-  }
-
-  /// Saves or resets the owner's AI prompt preset.
-  Future<void> setAiPromptPreset(String? preset) async {
-    final prefs = await SharedPreferences.getInstance();
-    final trimmed = preset?.trim() ?? '';
-    if (trimmed.isEmpty || trimmed == defaultAiPromptPreset) {
+    final trimmedPrompt = prompt.trim();
+    if (trimmedPrompt.isEmpty || trimmedPrompt == defaultAiPromptPreset) {
       await prefs.remove(_aiPromptPresetPref);
     } else {
-      await prefs.setString(_aiPromptPresetPref, trimmed);
+      await prefs.setString(_aiPromptPresetPref, trimmedPrompt);
     }
+  }
+
+  Future<GeminiAiSettings> _readCachedAiSettings({String? errorMessage}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = prefs.getString(_geminiApiKeyPref)?.trim() ?? '';
+    final prompt = prefs.getString(_aiPromptPresetPref)?.trim() ?? '';
+    return GeminiAiSettings(
+      apiKey: key,
+      promptPreset: prompt.isNotEmpty ? prompt : defaultAiPromptPreset,
+      syncedFromDb: false,
+      errorMessage: errorMessage,
+    );
+  }
+
+  /// Fetches Gemini API key & prompt preset from the bot MongoDB database,
+  /// syncing the local cache and falling back to cached values if offline.
+  Future<GeminiAiSettings> fetchAiSettings({bool forceRefresh = true}) async {
+    if (!forceRefresh) {
+      return _readCachedAiSettings();
+    }
+
+    String? lastError;
+    for (final baseUrl in await _candidateBaseUrls()) {
+      try {
+        final res = await NetworkService.instance.client
+            .get(
+              Uri.parse('$baseUrl/api/admin/ai-settings'),
+              headers: _ownerHeaders,
+            )
+            .timeout(const Duration(seconds: 7));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body);
+          if (data is Map && data['ok'] == true) {
+            final key = (data['gemini_api_key'] ?? '').toString().trim();
+            final rawPrompt = (data['prompt_preset'] ?? '').toString().trim();
+            final effectivePrompt =
+                rawPrompt.isNotEmpty ? rawPrompt : defaultAiPromptPreset;
+            await _cacheAiSettingsLocally(key: key, prompt: effectivePrompt);
+            return GeminiAiSettings(
+              apiKey: key,
+              promptPreset: effectivePrompt,
+              syncedFromDb: true,
+            );
+          }
+        }
+        if (res.statusCode == 403) {
+          lastError = 'Unauthorized (owner key mismatch).';
+          break;
+        }
+        lastError = 'Database server returned HTTP ${res.statusCode}.';
+      } catch (_) {
+        lastError = 'Could not reach bot database API.';
+      }
+    }
+    return _readCachedAiSettings(
+      errorMessage: lastError ?? 'Could not reach bot database API.',
+    );
+  }
+
+  /// Saves Gemini API key & prompt preset to the bot MongoDB database (and
+  /// updates the local fallback cache on success).
+  Future<GeminiAiSettings> saveAiSettings({
+    required String key,
+    required String prompt,
+  }) async {
+    final trimmedKey = key.trim();
+    final trimmedPrompt = prompt.trim();
+    final normalizedPrompt =
+        (trimmedPrompt.isEmpty || trimmedPrompt == defaultAiPromptPreset)
+            ? ''
+            : trimmedPrompt;
+    final effectivePrompt =
+        normalizedPrompt.isNotEmpty ? normalizedPrompt : defaultAiPromptPreset;
+
+    String? lastError;
+    for (final baseUrl in await _candidateBaseUrls()) {
+      try {
+        final res = await NetworkService.instance.client
+            .post(
+              Uri.parse('$baseUrl/api/admin/ai-settings'),
+              headers: _ownerHeaders,
+              body: jsonEncode({
+                'gemini_api_key': trimmedKey,
+                'prompt_preset': normalizedPrompt,
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body);
+          if (data is Map && data['ok'] == true) {
+            final savedKey = (data['gemini_api_key'] ?? '').toString().trim();
+            final rawSavedPrompt =
+                (data['prompt_preset'] ?? '').toString().trim();
+            final savedPrompt = rawSavedPrompt.isNotEmpty
+                ? rawSavedPrompt
+                : defaultAiPromptPreset;
+            await _cacheAiSettingsLocally(key: savedKey, prompt: savedPrompt);
+            return GeminiAiSettings(
+              apiKey: savedKey,
+              promptPreset: savedPrompt,
+              syncedFromDb: true,
+            );
+          }
+        }
+        if (res.statusCode == 403) {
+          lastError = 'Unauthorized (owner key mismatch).';
+          break;
+        }
+        lastError = 'Database server returned HTTP ${res.statusCode}.';
+      } catch (_) {
+        lastError = 'Could not reach bot database API.';
+      }
+    }
+
+    return GeminiAiSettings(
+      apiKey: trimmedKey,
+      promptPreset: effectivePrompt,
+      syncedFromDb: false,
+      errorMessage: lastError ?? 'Could not reach bot database API.',
+    );
+  }
+
+  /// Returns the owner-configured Google Gemini API key from the database, if any.
+  Future<String?> getGeminiApiKey() async {
+    final settings = await fetchAiSettings(forceRefresh: true);
+    return settings.apiKey.isNotEmpty ? settings.apiKey : null;
+  }
+
+  /// Saves or clears the owner's Google Gemini API key in the database.
+  Future<void> setGeminiApiKey(String? key) async {
+    final currentPrompt = await getAiPromptPreset();
+    await saveAiSettings(key: key ?? '', prompt: currentPrompt);
+  }
+
+  /// Returns the owner's AI prompt preset from the database, falling back to [defaultAiPromptPreset].
+  Future<String> getAiPromptPreset() async {
+    final settings = await fetchAiSettings(forceRefresh: true);
+    return settings.promptPreset;
+  }
+
+  /// Saves or resets the owner's AI prompt preset in the database.
+  Future<void> setAiPromptPreset(String? preset) async {
+    final currentKey = await getGeminiApiKey();
+    await saveAiSettings(key: currentKey ?? '', prompt: preset ?? '');
   }
 
   /// Formats a clean display name using the standard format:
@@ -1366,10 +1512,12 @@ class TelegramStreamService {
         return null;
       }
 
+      final originalLanguage = readLangField(decoded['original_language']);
       final language =
           readLangField(decoded['filename_languages']) ??
           readLangField(decoded['language']) ??
-          readLangField(decoded['original_language']);
+          originalLanguage;
+      final dubbedTitle = readLangField(decoded['dubbed_title']);
 
       final formattedName = (decoded['formatted_name'] ?? '').toString().trim();
       final displayTitle = formattedName.isNotEmpty
@@ -1387,6 +1535,8 @@ class TelegramStreamService {
       return SmartFileNameSuggestion(
         title: displayTitle,
         searchQuery: searchQuery.isNotEmpty ? searchQuery : baseTitle,
+        dubbedTitle: dubbedTitle,
+        originalLanguage: originalLanguage,
         year: year,
         quality: quality,
         language: language,
@@ -1405,10 +1555,15 @@ class TelegramStreamService {
   static String _buildAiSystemPrompt(String promptPreset) =>
       'You clean messy Telegram movie or TV series release filenames into proper metadata. '
       'Follow this formatting instruction from the user for formatted_name: $promptPreset '
+      'If the filename uses a regional dubbed title (for example, Telugu movie "Jai Lava Kusa" dubbed in Malayalam as "Ravanasuran"), '
+      'set title to the official original movie/series title ("Jai Lava Kusa") for accurate TMDB lookup, '
+      'set dubbed_title to the regional dubbed name ("Ravanasuran") or null if not dubbed, '
+      'keep language as the dubbed/audio language from the filename, and set original_language to the movie\'s true original language (e.g. "Telugu"). '
       'If it is a TV series/episode (e.g. S01E02, Season 2 Episode 5), set media_type to "tv" and extract integer season and episode. '
       'Otherwise set media_type to "movie" and season/episode to null. '
       'Respond ONLY with a single valid JSON object containing keys: '
-      'title (string: clean movie or series name ONLY, without season/episode, channel handles, URLs, codecs, file sizes, languages, or year), '
+      'title (string: official clean original movie or series name ONLY, without season/episode, channel handles, URLs, codecs, file sizes, languages, or year), '
+      'dubbed_title (string: regional dubbed title if different from official original title, otherwise null), '
       'formatted_name (string: full corrected file name following the user formatting instruction), '
       'media_type ("movie" or "tv"), '
       'season (integer or null), '
@@ -1495,9 +1650,10 @@ class TelegramStreamService {
     final trimmedExisting = (existingTitle ?? '').trim();
     if (trimmedRaw.isEmpty && trimmedExisting.isEmpty) return null;
 
-    final geminiKey = await getGeminiApiKey();
-    final promptPreset = await getAiPromptPreset();
-    if (geminiKey != null) {
+    final aiSettings = await fetchAiSettings(forceRefresh: true);
+    final geminiKey = aiSettings.apiKey;
+    final promptPreset = aiSettings.promptPreset;
+    if (geminiKey.isNotEmpty) {
       final geminiRes = await _analyzeWithGemini(
         geminiKey,
         trimmedRaw,
@@ -1561,8 +1717,6 @@ class TelegramStreamService {
     TelegramVideoItem item, {
     String? existingTitle,
   }) async {
-    final geminiKey = await getGeminiApiKey();
-    final promptPreset = await getAiPromptPreset();
     for (final baseUrl in await _candidateBaseUrls()) {
       try {
         final res = await NetworkService.instance.client
@@ -1573,10 +1727,6 @@ class TelegramStreamService {
                 'file_name': item.fileName,
                 if (existingTitle != null && existingTitle.trim().isNotEmpty)
                   'existing_title': existingTitle.trim(),
-                if (geminiKey != null && geminiKey.isNotEmpty)
-                  'gemini_api_key': geminiKey,
-                if (promptPreset != defaultAiPromptPreset)
-                  'prompt_preset': promptPreset,
                 'tmdb_api_key': AppConstants.apiKey,
               }),
             )
@@ -1599,6 +1749,13 @@ class TelegramStreamService {
                 : int.tryParse('${s['episode']}');
             final quality = (s['quality'] ?? '').toString().trim();
             final language = (s['language'] ?? '').toString().trim();
+            final overview = (s['overview'] ?? '').toString().trim();
+            final tmdbId = (s['tmdb_id'] is int)
+                ? s['tmdb_id'] as int
+                : int.tryParse('${s['tmdb_id']}');
+            final tmdbTitle = (s['tmdb_title'] ?? '').toString().trim();
+            final tmdbPoster = (s['tmdb_poster'] ?? '').toString().trim();
+            final tmdbYear = (s['tmdb_year'] ?? '').toString().trim();
             final aiProvider = (s['ai_provider'] ?? 'Bot AI').toString().trim();
             return SmartFileNameSuggestion(
               title: title,
@@ -1606,8 +1763,13 @@ class TelegramStreamService {
               year: year,
               quality: quality.isNotEmpty ? quality : null,
               language: language.isNotEmpty ? language : null,
-              matchedTmdb: false,
-              usedAi: true,
+              overview: overview.isNotEmpty ? overview : null,
+              tmdbId: tmdbId,
+              tmdbTitle: tmdbTitle.isNotEmpty ? tmdbTitle : null,
+              tmdbPoster: tmdbPoster.isNotEmpty ? tmdbPoster : null,
+              tmdbYear: tmdbYear.isNotEmpty ? tmdbYear : null,
+              matchedTmdb: s['matched_tmdb'] == true || tmdbId != null,
+              usedAi: s['used_ai'] ?? true,
               isSeries: s['is_series'] == true,
               season: season,
               episode: episode,
@@ -1686,12 +1848,19 @@ class TelegramStreamService {
       if (expectedYear != null) {
         if (candYear == null) {
           yearScore = 1.0;
-        } else if (candYear == expectedYear) {
-          yearScore = 10.0;
-        } else if ((candYear - expectedYear).abs() == 1) {
-          yearScore = 4.0;
         } else {
-          yearScore = -4.0;
+          final diff = (candYear - expectedYear).abs();
+          if (diff >= 3) {
+            // Reject far-off release years to prevent homonym/dubbed title collisions.
+            continue;
+          }
+          if (diff == 0) {
+            yearScore = 12.0;
+          } else if (diff == 1) {
+            yearScore = 5.0;
+          } else {
+            yearScore = -6.0;
+          }
         }
       }
 
@@ -1742,7 +1911,9 @@ class TelegramStreamService {
           rawFileName,
           existingTitle: existingTitle,
         );
-    if (base.searchQuery.isEmpty) return base;
+    if (base.searchQuery.isEmpty || (base.matchedTmdb && base.tmdbId != null)) {
+      return base;
+    }
 
     List<Map<String, dynamic>> results = const <Map<String, dynamic>>[];
     if (base.isSeries) {
@@ -1759,7 +1930,7 @@ class TelegramStreamService {
       results,
       base.searchQuery,
       expectedYear: base.year,
-      expectedLanguage: base.language,
+      expectedLanguage: base.originalLanguage ?? base.language,
     );
     if (best == null) return base;
 
@@ -2215,6 +2386,20 @@ class TelegramStreamService {
   }
 }
 
+class GeminiAiSettings {
+  final String apiKey;
+  final String promptPreset;
+  final bool syncedFromDb;
+  final String? errorMessage;
+
+  const GeminiAiSettings({
+    required this.apiKey,
+    required this.promptPreset,
+    this.syncedFromDb = false,
+    this.errorMessage,
+  });
+}
+
 class BotDbClearResult {
   final bool ok;
   final int deletedVideos;
@@ -2232,6 +2417,8 @@ class BotDbClearResult {
 class SmartFileNameSuggestion {
   final String title;
   final String searchQuery;
+  final String? dubbedTitle;
+  final String? originalLanguage;
   final int? year;
   final String? quality;
   final String? language;
@@ -2250,6 +2437,8 @@ class SmartFileNameSuggestion {
   const SmartFileNameSuggestion({
     required this.title,
     required this.searchQuery,
+    this.dubbedTitle,
+    this.originalLanguage,
     this.year,
     this.quality,
     this.language,

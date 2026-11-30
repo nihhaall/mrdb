@@ -2966,24 +2966,15 @@ _resolveAndConfirmAiTmdbMatch(
 }
 
 /// Opens the owner dialog to configure the optional Gemini API key and
-/// AI naming prompt preset.
+/// AI naming prompt preset stored in the shared bot database.
 Future<void> showAiSettingsDialog(BuildContext context) async {
-  final svc = TelegramStreamService.instance;
-  final existingKey = await svc.getGeminiApiKey();
-  final existingPrompt = await svc.getAiPromptPreset();
-  if (!context.mounted) return;
-  final updated = await showDialog<({String key, String prompt})>(
+  final saved = await showDialog<GeminiAiSettings>(
     context: context,
-    builder: (_) => _GeminiApiKeyDialog(
-      initialKey: existingKey ?? '',
-      initialPrompt: existingPrompt,
-    ),
+    barrierDismissible: false,
+    builder: (_) => const _GeminiApiKeyDialog(),
   );
-  if (updated == null || !context.mounted) return;
-  await svc.setGeminiApiKey(updated.key);
-  await svc.setAiPromptPreset(updated.prompt);
-  if (!context.mounted) return;
-  final cleared = updated.key.trim().isEmpty;
+  if (saved == null || !context.mounted) return;
+  final cleared = saved.apiKey.trim().isEmpty;
   ScaffoldMessenger.of(context)
     ..clearSnackBars()
     ..showSnackBar(
@@ -2992,8 +2983,8 @@ Future<void> showAiSettingsDialog(BuildContext context) async {
         backgroundColor: _kCardBg,
         content: Text(
           cleared
-              ? 'AI prompt saved (using Pollinations AI)'
-              : 'Gemini API key & prompt preset saved',
+              ? 'AI prompt saved to database (using Pollinations AI)'
+              : 'Gemini API key & prompt preset saved to database',
           style: const TextStyle(color: _kAccent, fontWeight: FontWeight.w700),
         ),
       ),
@@ -3001,27 +2992,28 @@ Future<void> showAiSettingsDialog(BuildContext context) async {
 }
 
 class _GeminiApiKeyDialog extends StatefulWidget {
-  final String initialKey;
-  final String initialPrompt;
-
-  const _GeminiApiKeyDialog({
-    required this.initialKey,
-    required this.initialPrompt,
-  });
+  const _GeminiApiKeyDialog();
 
   @override
   State<_GeminiApiKeyDialog> createState() => _GeminiApiKeyDialogState();
 }
 
 class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
-  late final TextEditingController _ctrl;
-  late final TextEditingController _promptCtrl;
+  final TextEditingController _ctrl = TextEditingController();
+  final TextEditingController _promptCtrl = TextEditingController(
+    text: TelegramStreamService.defaultAiPromptPreset,
+  );
+  bool _loading = true;
+  bool _saving = false;
+  bool _obscureKey = true;
+  bool _syncedFromDb = false;
+  String? _statusMessage;
+  String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
-    _ctrl = TextEditingController(text: widget.initialKey);
-    _promptCtrl = TextEditingController(text: widget.initialPrompt);
+    _loadFromDb();
   }
 
   @override
@@ -3031,8 +3023,55 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
     super.dispose();
   }
 
+  Future<void> _loadFromDb() async {
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+      _statusMessage = null;
+    });
+    final settings = await TelegramStreamService.instance.fetchAiSettings(
+      forceRefresh: true,
+    );
+    if (!mounted) return;
+    _ctrl.text = settings.apiKey;
+    _promptCtrl.text = settings.promptPreset;
+    setState(() {
+      _loading = false;
+      _syncedFromDb = settings.syncedFromDb;
+      _statusMessage = settings.syncedFromDb
+          ? 'Loaded from shared bot database'
+          : (settings.errorMessage ?? 'Offline cache (bot database unreachable)');
+    });
+  }
+
+  Future<void> _saveToDb({required bool clearKey}) async {
+    if (_loading || _saving) return;
+    setState(() {
+      _saving = true;
+      _errorMessage = null;
+    });
+    final keyToSave = clearKey ? '' : _ctrl.text.trim();
+    final promptToSave = _promptCtrl.text.trim();
+    final res = await TelegramStreamService.instance.saveAiSettings(
+      key: keyToSave,
+      prompt: promptToSave,
+    );
+    if (!mounted) return;
+    if (res.syncedFromDb) {
+      Navigator.pop(context, res);
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _syncedFromDb = false;
+      _errorMessage =
+          res.errorMessage ?? 'Could not save settings to database.';
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final busy = _loading || _saving;
     return AlertDialog(
       backgroundColor: _kCardBg,
       shape: RoundedRectangleBorder(
@@ -3048,102 +3087,193 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
         ),
       ),
       content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Gemini API Key (optional — free at aistudio.google.com/apikey). '
-              'Leave empty to use free Pollinations AI automatically.',
-              style: TextStyle(
-                color: _kTextSecondary,
-                fontSize: 12,
-                height: 1.35,
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _ctrl,
-              obscureText: true,
-              style: const TextStyle(color: _kTextPrimary, fontSize: 13.5),
-              decoration: InputDecoration(
-                hintText: 'AIza...',
-                hintStyle: const TextStyle(color: Colors.white38),
-                filled: true,
-                fillColor: _kSurfaceLight,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
+        child: _loading
+            ? const Padding(
+                padding: EdgeInsets.symmetric(vertical: 28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(color: _kAccent, strokeWidth: 2.5),
+                    SizedBox(height: 14),
+                    Text(
+                      'Loading settings from database...',
+                      style: TextStyle(color: _kTextSecondary, fontSize: 12.5),
+                    ),
+                  ],
                 ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: _kAccent),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'Prompt Preset',
-                  style: TextStyle(
-                    color: _kTextPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                GestureDetector(
-                  onTap: () => _promptCtrl.text =
-                      TelegramStreamService.defaultAiPromptPreset,
-                  child: const Text(
-                    'Reset Default',
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_statusMessage != null) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: (_syncedFromDb ? _kAccent : Colors.amber)
+                            .withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: (_syncedFromDb ? _kAccent : Colors.amber)
+                              .withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _syncedFromDb
+                                ? Icons.cloud_done_rounded
+                                : Icons.cloud_off_rounded,
+                            size: 15,
+                            color: _syncedFromDb ? _kAccent : Colors.amber,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              _statusMessage!,
+                              style: TextStyle(
+                                color: _syncedFromDb ? _kAccent : Colors.amber,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (!_syncedFromDb)
+                            GestureDetector(
+                              onTap: _saving ? null : _loadFromDb,
+                              child: const Text(
+                                'Retry',
+                                style: TextStyle(
+                                  color: _kTextPrimary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  const Text(
+                    'Gemini API Key (optional — free at aistudio.google.com/apikey). '
+                    'Stored in database and shared with the Telegram bot.',
                     style: TextStyle(
-                      color: _kAccent,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
+                      color: _kTextSecondary,
+                      fontSize: 12,
+                      height: 1.35,
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: _promptCtrl,
-              maxLines: 4,
-              minLines: 3,
-              style: const TextStyle(color: _kTextPrimary, fontSize: 12.5),
-              decoration: InputDecoration(
-                hintText: TelegramStreamService.defaultAiPromptPreset,
-                hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
-                filled: true,
-                fillColor: _kSurfaceLight,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: _kAccent),
-                ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _ctrl,
+                    enabled: !_saving,
+                    obscureText: _obscureKey,
+                    style: const TextStyle(color: _kTextPrimary, fontSize: 13.5),
+                    decoration: InputDecoration(
+                      hintText: 'AIza...',
+                      hintStyle: const TextStyle(color: Colors.white38),
+                      filled: true,
+                      fillColor: _kSurfaceLight,
+                      suffixIcon: IconButton(
+                        onPressed: () =>
+                            setState(() => _obscureKey = !_obscureKey),
+                        icon: Icon(
+                          _obscureKey
+                              ? Icons.visibility_rounded
+                              : Icons.visibility_off_rounded,
+                          color: _kTextSecondary,
+                          size: 19,
+                        ),
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: _kAccent),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Prompt Preset',
+                        style: TextStyle(
+                          color: _kTextPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: _saving
+                            ? null
+                            : () => _promptCtrl.text =
+                                TelegramStreamService.defaultAiPromptPreset,
+                        child: const Text(
+                          'Reset Default',
+                          style: TextStyle(
+                            color: _kAccent,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _promptCtrl,
+                    enabled: !_saving,
+                    maxLines: 4,
+                    minLines: 3,
+                    style: const TextStyle(color: _kTextPrimary, fontSize: 12.5),
+                    decoration: InputDecoration(
+                      hintText: TelegramStreamService.defaultAiPromptPreset,
+                      hintStyle:
+                          const TextStyle(color: Colors.white38, fontSize: 12),
+                      filled: true,
+                      fillColor: _kSurfaceLight,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: _kAccent),
+                      ),
+                    ),
+                  ),
+                  if (_errorMessage != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      _errorMessage!,
+                      style: const TextStyle(
+                        color: Colors.redAccent,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-            ),
-          ],
-        ),
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(
-            context,
-            (key: '', prompt: _promptCtrl.text.trim()),
-          ),
+          onPressed: busy ? null : () => _saveToDb(clearKey: true),
           child: const Text(
             'Clear Key',
             style: TextStyle(color: Colors.redAccent),
           ),
         ),
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: _saving ? null : () => Navigator.pop(context),
           child: const Text(
             'Cancel',
             style: TextStyle(color: _kTextSecondary),
@@ -3158,14 +3288,20 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
               borderRadius: BorderRadius.circular(10),
             ),
           ),
-          onPressed: () => Navigator.pop(
-            context,
-            (key: _ctrl.text.trim(), prompt: _promptCtrl.text.trim()),
-          ),
-          child: const Text(
-            'Save',
-            style: TextStyle(fontWeight: FontWeight.w800),
-          ),
+          onPressed: busy ? null : () => _saveToDb(clearKey: false),
+          child: _saving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFF04140F),
+                  ),
+                )
+              : const Text(
+                  'Save',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
         ),
       ],
     );

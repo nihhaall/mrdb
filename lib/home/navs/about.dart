@@ -6,9 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mrdb/constens/keys.dart';
 import 'package:mrdb/home/bottom_nav.dart';
+import 'package:mrdb/home/navs/downloads_page.dart';
 import 'package:mrdb/home/navs/owner/admin_page.dart';
 import 'package:mrdb/home/navs/owner/telegram_videos_page.dart';
 import 'package:mrdb/services/app_update_service.dart';
+import 'package:mrdb/services/movie_download_service.dart';
 import 'package:mrdb/services/network_service.dart';
 import 'package:mrdb/widgets/app_update_capsule.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -170,6 +172,8 @@ class _AboutState extends ConsumerState<About> {
                     _buildUpdateCheckCard(),
                     const SizedBox(height: 12),
                     _buildTelegramStreamButton(),
+                    const SizedBox(height: 12),
+                    _buildDownloadsButton(),
                     const SizedBox(height: 16),
                     _buildDetailsCard(),
                     if (_isOwner) ...[
@@ -766,6 +770,109 @@ class _AboutState extends ConsumerState<About> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildDownloadsButton() {
+    return ListenableBuilder(
+      listenable: MovieDownloadService.instance,
+      builder: (context, _) {
+        final svc = MovieDownloadService.instance;
+        final activeCount = svc.activeCount;
+        final completedCount = svc.completedItems.length;
+        final subtitle = activeCount > 0
+            ? '$activeCount downloading in background • Downloads/MRDb'
+            : (completedCount > 0
+                ? '$completedCount offline movie${completedCount == 1 ? '' : 's'} • Downloads/MRDb'
+                : 'Manage offline movies saved to Downloads/MRDb');
+
+        return InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () {
+            HapticFeedback.lightImpact();
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const DownloadsPage()),
+            );
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              color: _kCardBg,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: _kAccent.withValues(alpha: activeCount > 0 ? 0.55 : 0.35),
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: _kAccent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.download_for_offline_rounded,
+                    color: _kAccent,
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Downloads',
+                        style: TextStyle(
+                          color: _kTextPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: const TextStyle(
+                          color: _kTextSecondary,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (activeCount > 0) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _kAccent.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      '$activeCount',
+                      style: const TextStyle(
+                        color: _kAccent,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                const Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  color: _kAccent,
+                  size: 14,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 

@@ -275,6 +275,7 @@ void main() async {
 
 dynamic wt;
 dynamic ht;
+final GlobalKey<NavigatorState> mrdbNavigatorKey = GlobalKey<NavigatorState>();
 void showScaffoldMsg(BuildContext context, {required String txt}) {}
 
 class MRDb extends StatelessWidget {
@@ -287,6 +288,7 @@ class MRDb extends StatelessWidget {
         FocusManager.instance.primaryFocus!.unfocus();
       },
       child: MaterialApp(
+        navigatorKey: mrdbNavigatorKey,
         theme: ThemeData(
           brightness: Brightness.dark,
           canvasColor: const Color(0xFF0D0D14),

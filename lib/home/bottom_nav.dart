@@ -8,6 +8,7 @@ import 'package:mrdb/home/navs/fav.dart';
 import 'package:mrdb/home/navs/first_page/home_page.dart';
 import 'package:mrdb/main.dart';
 import 'package:mrdb/services/app_update_service.dart';
+import 'package:mrdb/services/movie_download_service.dart';
 import 'package:mrdb/services/release_notification_service.dart';
 import 'package:mrdb/widgets/app_update_capsule.dart';
 
@@ -39,6 +40,7 @@ class _MainScreenState extends ConsumerState<MainScreen> {
       const About(),
     ];
     ReleaseNotificationService.instance.initialize();
+    MovieDownloadService.instance.initialize();
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkAppUpdate());
   }
 

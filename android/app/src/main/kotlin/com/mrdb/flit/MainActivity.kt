@@ -1,7 +1,11 @@
 package com.mrdb.flit
 
+import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
@@ -11,8 +15,12 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
+import android.os.Environment
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -30,12 +38,67 @@ class MainActivity : FlutterActivity() {
     private val playerNetworkChannelName = "com.mrdb.flit/player_network"
     private val updaterChannelName = "com.mrdb.flit/app_updater"
     private val videoThumbChannelName = "com.mrdb.flit/video_thumbnail"
+    private val movieDownloadsChannelName = "com.mrdb.flit/movie_downloads"
+    private val movieDownloadsEventsName = "com.mrdb.flit/movie_downloads_events"
     private val thumbExecutor = Executors.newFixedThreadPool(2)
     @Volatile
     private var playerActive = false
     private var wifiLock: WifiManager.WifiLock? = null
     private var networkSink: EventChannel.EventSink? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var downloadsChannel: MethodChannel? = null
+    private var downloadEventsSink: EventChannel.EventSink? = null
+    private var downloadStateReceiver: BroadcastReceiver? = null
+    private var pendingOpenDownloads = false
+    private var pendingPermissionResult: MethodChannel.Result? = null
+    private val downloadPermRequestCode = 9412
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        checkOpenDownloadsIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (checkOpenDownloadsIntent(intent)) {
+            downloadsChannel?.invokeMethod("openDownloads", null)
+        }
+    }
+
+    private fun checkOpenDownloadsIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val isOpen = intent.action == MovieDownloadService.ACTION_OPEN_DOWNLOADS ||
+            intent.getBooleanExtra("open_downloads", false)
+        if (isOpen) {
+            pendingOpenDownloads = true
+        }
+        return isOpen
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == downloadPermRequestCode) {
+            val res = pendingPermissionResult
+            pendingPermissionResult = null
+            if (res != null) {
+                val storageOk = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                    ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    ) == PackageManager.PERMISSION_GRANTED
+                } else {
+                    true
+                }
+                res.success(storageOk)
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
 
     private fun currentTransportLabel(): String {
         return try {
@@ -320,6 +383,147 @@ class MainActivity : FlutterActivity() {
                     result.notImplemented()
                 }
             }
+
+        val dlChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, movieDownloadsChannelName)
+        downloadsChannel = dlChannel
+        dlChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getDownloads" -> {
+                    if (!MovieDownloadService.isRunning) {
+                        MovieDownloadStore.normalizeStaleStates(this, null)
+                    }
+                    result.success(MovieDownloadStore.toJsonString(this))
+                }
+                "enqueueDownload" -> {
+                    val payload = call.argument<String>("payload")
+                    if (payload.isNullOrBlank()) {
+                        result.error("INVALID_ARG", "Missing download payload", null)
+                        return@setMethodCallHandler
+                    }
+                    MovieDownloadService.enqueue(this, payload)
+                    result.success(true)
+                }
+                "pauseDownload" -> {
+                    val id = call.argument<String>("id").orEmpty()
+                    if (id.isNotBlank()) {
+                        MovieDownloadService.sendAction(this, MovieDownloadService.ACTION_PAUSE, id)
+                    }
+                    result.success(true)
+                }
+                "resumeDownload" -> {
+                    val id = call.argument<String>("id").orEmpty()
+                    if (id.isNotBlank()) {
+                        MovieDownloadService.sendAction(this, MovieDownloadService.ACTION_RESUME, id)
+                    }
+                    result.success(true)
+                }
+                "retryDownload" -> {
+                    val id = call.argument<String>("id").orEmpty()
+                    if (id.isNotBlank()) {
+                        MovieDownloadService.sendAction(this, MovieDownloadService.ACTION_RETRY, id)
+                    }
+                    result.success(true)
+                }
+                "cancelDownload" -> {
+                    val id = call.argument<String>("id").orEmpty()
+                    if (id.isNotBlank()) {
+                        MovieDownloadService.sendAction(this, MovieDownloadService.ACTION_CANCEL, id)
+                    }
+                    result.success(true)
+                }
+                "deleteDownload" -> {
+                    val id = call.argument<String>("id").orEmpty()
+                    val deleteFile = call.argument<Boolean>("deleteFile") ?: true
+                    val ok = if (id.isNotBlank()) {
+                        MovieDownloadService.deleteRecordAndFile(this, id, deleteFile)
+                    } else {
+                        false
+                    }
+                    result.success(ok)
+                }
+                "clearFinished" -> {
+                    MovieDownloadService.clearFinishedRecords(this)
+                    result.success(true)
+                }
+                "consumePendingOpenDownloads" -> {
+                    val pending = pendingOpenDownloads
+                    pendingOpenDownloads = false
+                    result.success(pending)
+                }
+                "getDownloadFolderPath" -> {
+                    @Suppress("DEPRECATION")
+                    val dir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "MRDb"
+                    )
+                    result.success(dir.absolutePath)
+                }
+                "requestDownloadPermissions" -> {
+                    val perms = mutableListOf<String>()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    }
+                    if (perms.isEmpty()) {
+                        result.success(true)
+                    } else {
+                        pendingPermissionResult?.success(false)
+                        pendingPermissionResult = result
+                        ActivityCompat.requestPermissions(this, perms.toTypedArray(), downloadPermRequestCode)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, movieDownloadsEventsName)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    downloadEventsSink = events
+                    if (!MovieDownloadService.isRunning) {
+                        MovieDownloadStore.normalizeStaleStates(this@MainActivity, null)
+                    }
+                    events?.success(MovieDownloadStore.toJsonString(this@MainActivity))
+                    registerDownloadReceiver()
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    downloadEventsSink = null
+                    unregisterDownloadReceiver()
+                }
+            })
+    }
+
+    private fun registerDownloadReceiver() {
+        unregisterDownloadReceiver()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                downloadEventsSink?.success(MovieDownloadStore.toJsonString(this@MainActivity))
+            }
+        }
+        downloadStateReceiver = receiver
+        val filter = IntentFilter(MovieDownloadService.ACTION_STATE_CHANGED)
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+    }
+
+    private fun unregisterDownloadReceiver() {
+        val receiver = downloadStateReceiver ?: return
+        downloadStateReceiver = null
+        try {
+            unregisterReceiver(receiver)
+        } catch (_: Exception) {
+        }
     }
 
     private fun extractFrameJpeg(url: String, timeMs: Long): ByteArray? {
@@ -371,6 +575,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         setPlayerPerformanceMode(false)
         unregisterNetworkListener()
+        unregisterDownloadReceiver()
         super.onDestroy()
     }
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:cached_network_image/cached_network_image.dart';
@@ -8,10 +9,12 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:mrdb/services/app_update_service.dart';
+import 'package:mrdb/services/movie_download_service.dart';
 import 'package:mrdb/services/network_service.dart';
 import 'package:mrdb/services/stream_proxy_service.dart';
 import 'package:mrdb/services/telegram_stream_service.dart';
 import 'package:mrdb/services/video_frame_thumbnail_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// Fullscreen landscape `.mkv` / `.mp4` streaming player powered by `media_kit`
@@ -27,6 +30,7 @@ class MkvStreamPlayerPage extends StatefulWidget {
   final String? thumbnailUrl;
   final String? thumbnailPath;
   final List<int> disabledAudioIndices;
+  final bool? isOwner;
 
   const MkvStreamPlayerPage({
     super.key,
@@ -39,6 +43,7 @@ class MkvStreamPlayerPage extends StatefulWidget {
     this.thumbnailUrl,
     this.thumbnailPath,
     this.disabledAudioIndices = const [],
+    this.isOwner,
   });
 
   @override
@@ -71,6 +76,7 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
     'com.mrdb.flit/player_network',
   );
   final StreamProxyService _streamProxy = StreamProxyService();
+  int _seekGeneration = 0;
   bool _wasOffline = false;
   bool _recoveringConnection = false;
   String _lastTransport = '';
@@ -80,8 +86,14 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
   Duration _knownDuration = Duration.zero;
   int? _activeTranscodeHeight;
   int? _originalHeight;
+  bool? _serverTranscodeSupported;
+  bool _autoAbrMode = false;
+  bool _dataSaverMode = true;
+  int _slowAbrTicks = 0;
+  DateTime _lastAbrSwitchAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _stallStartedAt;
   Timer? _stallWatchdogTimer;
+  Timer? _abrTimer;
   StreamSubscription<dynamic>? _networkSub;
 
   double _brightness = 0.5;
@@ -96,13 +108,33 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
   bool _hasSurfaceFrame = false;
   bool _applied4kSwTuning = false;
   bool _hasFirstFrame = false;
+  bool _awaitingInitialResumeSeek = false;
   String? _resolvedThumbPath;
   DateTime _lastProgressSave = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastDataUsageSave = DateTime.fromMillisecondsSinceEpoch(0);
+
+  bool _isOwner = false;
+  bool _pinDataOverlay = true;
+  int _priorSavedVideoBytes = 0;
+  int _completedProxyBytes = 0;
+  int _lastProxyBytes = 0;
+  int _completedCacheSavedBytes = 0;
+  int _lastCacheSavedBytes = 0;
+  int _sessionResetBaselineBytes = 0;
+  int _cacheResetBaselineBytes = 0;
+
+  static const String _kOwnerUsagePrefsKey = 'owner_video_data_usage_v1';
+  static const String _kOwnerPinMeterKey = 'owner_player_pin_data_meter';
 
   String get _effectiveProgressKey {
     final pk = widget.progressKey?.trim() ?? '';
     if (pk.isNotEmpty) return pk;
     return widget.streamUrl.trim();
+  }
+
+  bool get _isRemoteStreamUrl {
+    final lower = widget.streamUrl.trim().toLowerCase();
+    return lower.startsWith('http://') || lower.startsWith('https://');
   }
 
   static final RegExp _trailingExtRegex = RegExp(
@@ -121,7 +153,15 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
   @override
   void initState() {
     super.initState();
+    _isOwner = widget.isOwner ?? false;
+    _dataSaverMode = _isRemoteStreamUrl;
+    _autoAbrMode = false;
+    _selectedScaleHeight = _isRemoteStreamUrl ? 480 : null;
     _lastKnownPosition = widget.initialPosition ?? Duration.zero;
+    _sliderValueMs = _lastKnownPosition.inMilliseconds.toDouble();
+    _awaitingInitialResumeSeek = _lastKnownPosition > Duration.zero;
+    _streamProxy.stats.addListener(_onProxyStatsChanged);
+    _initOwnerDataUsage();
     _initLocalThumbnail();
     NetworkService.instance.enterPlayerExclusiveMode();
     VideoFrameThumbnailService.instance.setPaused(true);
@@ -134,7 +174,142 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
     _loadDeviceLevels();
     _initPlayerPerformanceAndNetwork();
     _startStallWatchdog();
+    if (_isRemoteStreamUrl) {
+      _startAbrMonitor();
+    }
     _initAndOpen();
+  }
+
+  String get _usageVideoKey {
+    final pk = widget.progressKey?.trim() ?? '';
+    if (pk.isNotEmpty) return pk;
+    final cleanUrl = widget.streamUrl.trim();
+    if (cleanUrl.isNotEmpty) {
+      return MovieDownloadService.canonicalIdForUrl(cleanUrl);
+    }
+    return widget.title.trim();
+  }
+
+  int get _rawSessionDownloadedBytes =>
+      _completedProxyBytes + _lastProxyBytes;
+
+  int get _displaySessionDownloadedBytes =>
+      math.max(0, _rawSessionDownloadedBytes - _sessionResetBaselineBytes);
+
+  int get _displayTotalVideoBytes =>
+      _priorSavedVideoBytes + _displaySessionDownloadedBytes;
+
+  int get _displayCacheSavedBytes => math.max(
+        0,
+        (_completedCacheSavedBytes + _lastCacheSavedBytes) -
+            _cacheResetBaselineBytes,
+      );
+
+  Future<void> _initOwnerDataUsage() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final ownerFlag = widget.isOwner ?? (prefs.getBool('is_owner') ?? false);
+      final pinMeter = prefs.getBool(_kOwnerPinMeterKey) ?? true;
+      int savedBytes = 0;
+      final rawMap = prefs.getString(_kOwnerUsagePrefsKey);
+      if (rawMap != null && rawMap.isNotEmpty) {
+        final decoded = jsonDecode(rawMap);
+        if (decoded is Map) {
+          final entry = decoded[_usageVideoKey];
+          if (entry is Map) {
+            savedBytes = (entry['bytes'] as num?)?.toInt() ?? 0;
+          } else if (entry is num) {
+            savedBytes = entry.toInt();
+          }
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _isOwner = ownerFlag;
+        _pinDataOverlay = pinMeter;
+        _priorSavedVideoBytes = math.max(0, savedBytes);
+      });
+    } catch (_) {}
+  }
+
+  void _onProxyStatsChanged() {
+    final net = _streamProxy.stats.value;
+    if (net.downloadedBytes < _lastProxyBytes) {
+      _completedProxyBytes += _lastProxyBytes;
+    }
+    _lastProxyBytes = net.downloadedBytes;
+
+    if (net.cacheServedBytes < _lastCacheSavedBytes) {
+      _completedCacheSavedBytes += _lastCacheSavedBytes;
+    }
+    _lastCacheSavedBytes = net.cacheServedBytes;
+
+    if (_isOwner &&
+        _isRemoteStreamUrl &&
+        DateTime.now().difference(_lastDataUsageSave).inSeconds >= 10) {
+      _lastDataUsageSave = DateTime.now();
+      unawaited(_saveOwnerDataUsageNow());
+    }
+  }
+
+  Future<void> _saveOwnerDataUsageNow() async {
+    if (!_isOwner) return;
+    final total = _displayTotalVideoBytes;
+    if (total <= 0) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kOwnerUsagePrefsKey);
+      final map = <String, dynamic>{};
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            map[k.toString()] = v;
+          });
+        }
+      }
+      map[_usageVideoKey] = {
+        'bytes': total,
+        'title': _cleanTitle(widget.title),
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      };
+      if (map.length > 200) {
+        final entries = map.entries.toList()
+          ..sort((a, b) {
+            final ta = (a.value is Map)
+                ? ((a.value['updatedAt'] as num?)?.toInt() ?? 0)
+                : 0;
+            final tb = (b.value is Map)
+                ? ((b.value['updatedAt'] as num?)?.toInt() ?? 0)
+                : 0;
+            return tb.compareTo(ta);
+          });
+        map
+          ..clear()
+          ..addEntries(entries.take(200));
+      }
+      await prefs.setString(_kOwnerUsagePrefsKey, jsonEncode(map));
+    } catch (_) {}
+  }
+
+  Future<void> _resetOwnerDataUsageForVideo() async {
+    setState(() {
+      _priorSavedVideoBytes = 0;
+      _sessionResetBaselineBytes = _rawSessionDownloadedBytes;
+      _cacheResetBaselineBytes =
+          _completedCacheSavedBytes + _lastCacheSavedBytes;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kOwnerUsagePrefsKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.remove(_usageVideoKey);
+          await prefs.setString(_kOwnerUsagePrefsKey, jsonEncode(decoded));
+        }
+      }
+    } catch (_) {}
   }
 
   void _initLocalThumbnail() {
@@ -160,6 +335,90 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
     if (path != null && path.isNotEmpty && File(path).existsSync()) {
       setState(() => _resolvedThumbPath = path);
     }
+  }
+
+  void _startAbrMonitor() {
+    _abrTimer?.cancel();
+    _abrTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (!mounted || !_autoAbrMode || !_hasFirstFrame || !_isRemoteStreamUrl) {
+        return;
+      }
+      final p = _player;
+      if (p == null) return;
+      final net = _streamProxy.stats.value;
+      if (net.phase == StreamConnectionPhase.offline) return;
+
+      final isMobile = _isMobileTransport(_lastTransport);
+      if (isMobile && !_dataSaverMode && _selectedScaleHeight == null) {
+        unawaited(_applyQualitySelection(val: -1, fromUser: false));
+        return;
+      }
+
+      final now = DateTime.now();
+      if (now.difference(_lastAbrSwitchAt).inSeconds < 18) return;
+
+      final speed = net.bytesPerSecond;
+      final isBuffering = p.state.buffering;
+      if (isBuffering || (speed > 0 && speed < 420 * 1024)) {
+        _slowAbrTicks++;
+        if (_slowAbrTicks >= 2) {
+          _slowAbrTicks = 0;
+          final currentH = _activeTranscodeHeight ??
+              _selectedScaleHeight ??
+              _originalHeight ??
+              1080;
+          int? stepDown;
+          if (currentH > 720) {
+            stepDown = 720;
+          } else if (currentH > 480) {
+            stepDown = 480;
+          } else if (currentH > 360) {
+            stepDown = 360;
+          }
+          if (stepDown != null && stepDown != _selectedScaleHeight) {
+            _lastAbrSwitchAt = now;
+            unawaited(
+              _applyQualitySelection(
+                val: stepDown,
+                fromUser: false,
+                keepAutoAbr: true,
+              ),
+            );
+          }
+        }
+      } else {
+        _slowAbrTicks = 0;
+        if (!isMobile &&
+            !_dataSaverMode &&
+            speed >= 3.0 * 1024 * 1024 &&
+            _selectedScaleHeight != null) {
+          final currentH = _selectedScaleHeight!;
+          int nextVal = 0;
+          if (currentH < 480) {
+            nextVal = 480;
+          } else if (currentH < 720 && (_originalHeight ?? 1080) > 720) {
+            nextVal = 720;
+          }
+          _lastAbrSwitchAt = now;
+          unawaited(
+            _applyQualitySelection(
+              val: nextVal,
+              fromUser: false,
+              keepAutoAbr: true,
+            ),
+          );
+        }
+      }
+    });
+  }
+
+  bool _isMobileTransport(String transportLabel) {
+    final lower = transportLabel.toLowerCase();
+    return lower.contains('mobile') ||
+        lower.contains('cell') ||
+        lower.contains('4g') ||
+        lower.contains('5g') ||
+        lower.contains('3g');
   }
 
   void _startStallWatchdog() {
@@ -201,6 +460,16 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
         _lastTransport = transport.trim();
         _wasOffline = _lastTransport.toLowerCase() == 'offline';
         _streamProxy.setTransportLabel(_lastTransport);
+        if (_isRemoteStreamUrl &&
+            _autoAbrMode &&
+            !_dataSaverMode &&
+            _selectedScaleHeight == null &&
+            _isMobileTransport(_lastTransport)) {
+          _dataSaverMode = true;
+          unawaited(
+            _applyQualitySelection(val: -1, fromUser: false, keepAutoAbr: true),
+          );
+        }
       }
     } catch (_) {
       // Ignore on unsupported platforms or test environments.
@@ -289,7 +558,7 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
       if (_player == null) {
         final p = Player(
           configuration: PlayerConfiguration(
-            bufferSize: 32 * 1024 * 1024,
+            bufferSize: 16 * 1024 * 1024,
             logLevel: kDebugMode ? MPVLogLevel.warn : MPVLogLevel.error,
           ),
         );
@@ -327,6 +596,13 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
             if (!mounted || msg.trim().isEmpty) return;
             // Ignore transient/non-fatal mpv warnings while video is playing
             if (p.state.playing) return;
+            if (_activeTranscodeHeight != null && !_recoveringConnection) {
+              _serverTranscodeSupported = false;
+              _activeTranscodeHeight = null;
+              _streamBaseOffset = Duration.zero;
+              unawaited(_recoverStreamConnection());
+              return;
+            }
             setState(() {
               _errorMessage = msg;
               _showControls = true;
@@ -356,6 +632,18 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
           p.stream.position.listen((rawPos) {
             if (!mounted || _isSeekingSlider) return;
             final effectivePos = _streamBaseOffset + rawPos;
+            if (_awaitingInitialResumeSeek) {
+              final targetFloor = _lastKnownPosition > const Duration(seconds: 3)
+                  ? _lastKnownPosition - const Duration(seconds: 3)
+                  : Duration.zero;
+              final reachedResume = effectivePos >= targetFloor;
+              final startedElsewhere =
+                  !p.state.buffering && _hasSurfaceFrame && rawPos > Duration.zero;
+              if (!reachedResume && !startedElsewhere) {
+                return;
+              }
+              _awaitingInitialResumeSeek = false;
+            }
             if (effectivePos > Duration.zero) {
               _lastKnownPosition = effectivePos;
             }
@@ -422,11 +710,14 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
               }
             }
             if (_activeTranscodeHeight == null &&
-                (p.state.height ?? 0) > 0 &&
                 _originalHeight == null) {
-              _originalHeight = p.state.height;
-              if ((_originalHeight ?? 0) >= 1800) {
-                unawaited(_applyAuto4kDecodeGuard());
+              final trackH = p.state.track.video.h ??
+                  (_selectedScaleHeight == null ? p.state.height : null);
+              if (trackH != null && trackH > 0) {
+                _originalHeight = trackH;
+                if (trackH >= 1800) {
+                  unawaited(_applyAuto4kDecodeGuard());
+                }
               }
             }
             if (mounted) setState(() {});
@@ -434,10 +725,11 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
         );
         _subs.add(
           p.stream.tracks.listen((_) {
-            if (_activeTranscodeHeight == null) {
-              final h = p.state.height ?? p.state.track.video.h;
+            if (_activeTranscodeHeight == null && _originalHeight == null) {
+              final h = p.state.track.video.h ??
+                  (_selectedScaleHeight == null ? p.state.height : null);
               if (h != null && h > 0) {
-                _originalHeight ??= h;
+                _originalHeight = h;
               }
             }
             if (!_appliedInitialAudioFilter &&
@@ -509,6 +801,10 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
       Duration? openStart = _lastKnownPosition > Duration.zero
           ? _lastKnownPosition
           : null;
+      _awaitingInitialResumeSeek = openStart != null;
+      if (openStart != null) {
+        _sliderValueMs = openStart.inMilliseconds.toDouble();
+      }
 
       if (_activeTranscodeHeight != null) {
         final seekSec = _lastKnownPosition.inSeconds;
@@ -525,7 +821,9 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
         _streamBaseOffset = Duration.zero;
       }
 
-      final playbackUrl = await _streamProxy.start(targetUpstreamUrl);
+      final playbackUrl = _isRemoteStreamUrl
+          ? await _streamProxy.start(targetUpstreamUrl)
+          : targetUpstreamUrl;
       if (!mounted) return;
 
       setState(() {});
@@ -605,11 +903,14 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
       _captureFrameNow(asLastFrame: true);
     }
     _saveProgressNow();
+    unawaited(_saveOwnerDataUsageNow());
+    _streamProxy.stats.removeListener(_onProxyStatsChanged);
     _hideTimer?.cancel();
     _indicatorTimer?.cancel();
     _centerIndicatorTimer?.cancel();
     _dragHideTimer?.cancel();
     _stallWatchdogTimer?.cancel();
+    _abrTimer?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
@@ -644,6 +945,7 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
       }
     }
     await _saveProgressNow();
+    await _saveOwnerDataUsageNow();
     await SystemChrome.setPreferredOrientations([
       DeviceOrientation.portraitUp,
       DeviceOrientation.portraitDown,
@@ -674,17 +976,33 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
   Future<void> _seekToEffective(Duration target) async {
     final p = _player;
     if (p == null) return;
+    _awaitingInitialResumeSeek = false;
+    final seekGen = ++_seekGeneration;
     var next = target;
     if (next < Duration.zero) next = Duration.zero;
     final total = _effectiveDuration;
     if (total > Duration.zero && next > total) next = total;
+
+    final curPos = _effectivePosition;
+    final inBufferedWindow = _activeTranscodeHeight == null &&
+        !(p.state.buffering) &&
+        next >= curPos - const Duration(seconds: 2) &&
+        next <= _bufferedPosition - const Duration(milliseconds: 500);
+
     _lastKnownPosition = next;
     _sliderValueMs = next.inMilliseconds.toDouble();
 
+    // Immediately abort older active HTTP requests only when jumping out of cached window.
+    if (_isRemoteStreamUrl && !inBufferedWindow) {
+      _streamProxy.cancelActiveFetches();
+    }
+
     if (_activeTranscodeHeight != null) {
       _streamBaseOffset = Duration(seconds: next.inSeconds);
+      if (seekGen != _seekGeneration) return;
       await _initAndOpen();
     } else {
+      if (seekGen != _seekGeneration) return;
       await p.seek(next);
     }
   }
@@ -907,7 +1225,9 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
     int? scaleHeight,
     bool forceHwCheck = true,
   }) async {
-    final dataSaver = scaleHeight != null;
+    final isServerTranscode = _activeTranscodeHeight != null;
+    final dataSaver = _dataSaverMode || (scaleHeight != null);
+    final isLowTier = scaleHeight != null && scaleHeight <= 480;
     var isSwDecode = false;
     if (forceHwCheck) {
       try {
@@ -917,22 +1237,32 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
         isSwDecode = false;
       }
     }
-    final useSwVfScale = scaleHeight != null && isSwDecode;
+    final readaheadSecs = scaleHeight != null
+        ? (scaleHeight <= 360 ? '6' : (scaleHeight <= 480 ? '8' : '10'))
+        : '10';
+    final maxDemuxBytes = scaleHeight != null
+        ? (scaleHeight <= 360
+            ? '8MiB'
+            : (scaleHeight <= 480 ? '12MiB' : '16MiB'))
+        : (isServerTranscode ? '12MiB' : '20MiB');
 
     await Future.wait([
       native.setProperty('cache', 'yes'),
       native.setProperty('cache-on-disk', 'no'),
-      native.setProperty('demuxer-max-bytes', dataSaver ? '24MiB' : '48MiB'),
-      native.setProperty('demuxer-max-back-bytes', dataSaver ? '12MiB' : '16MiB'),
-      native.setProperty('demuxer-readahead-secs', dataSaver ? '30' : '45'),
-      native.setProperty('demuxer-lavf-probesize', '1000000'),
-      native.setProperty('demuxer-lavf-analyzeduration', '1.2'),
+      native.setProperty('demuxer-max-bytes', maxDemuxBytes),
+      native.setProperty('demuxer-max-back-bytes', isLowTier ? '2MiB' : '4MiB'),
+      native.setProperty('demuxer-readahead-secs', readaheadSecs),
+      native.setProperty('cache-secs', readaheadSecs),
+      native.setProperty('demuxer-lavf-probesize', '327680'),
+      native.setProperty('demuxer-lavf-analyzeduration', '0.5'),
       native.setProperty('cache-pause', 'yes'),
       native.setProperty('cache-pause-initial', 'yes'),
-      native.setProperty('cache-pause-wait', '1'),
+      native.setProperty('cache-pause-wait', '0.2'),
       native.setProperty('network-timeout', '25'),
       native.setProperty('hr-seek', 'no'),
+      native.setProperty('hr-seek-framedrop', 'yes'),
       native.setProperty('framedrop', 'decoder+vo'),
+      native.setProperty('audio-display', 'no'),
       native.setProperty('video-sync', 'audio'),
       native.setProperty('initial-audio-sync', 'yes'),
       native.setProperty('audio-pitch-correction', 'yes'),
@@ -955,12 +1285,6 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
       native.setProperty('linear-downscaling', 'no'),
       native.setProperty('hwdec-codecs', 'all'),
       native.setProperty('hwdec', 'mediacodec,mediacodec-copy,auto-safe'),
-      native.setProperty(
-        'vf',
-        useSwVfScale
-            ? 'format=yuv420p,scale=-2:$scaleHeight:flags=fast_bilinear'
-            : '',
-      ),
       native.setProperty(
         'stream-lavf-o',
         'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,tcp_nodelay=1,rw_timeout=25000000',
@@ -989,7 +1313,42 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
     } catch (_) {}
   }
 
-  Future<void> _applyScaleHeight(int? height) async {
+  Future<bool> _probeServerTranscodeAvailable(int height, int startSec) async {
+    final cached = _serverTranscodeSupported;
+    if (cached != null) return cached;
+    final url = _buildTranscodeUrl(height, startSec);
+    if (url == null) {
+      _serverTranscodeSupported = false;
+      return false;
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final req = await client
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 3));
+      req.followRedirects = true;
+      req.headers.set(HttpHeaders.userAgentHeader, 'MRDb/1.0');
+      final resp = await req.close().timeout(const Duration(seconds: 3));
+      final ok = resp.statusCode == HttpStatus.ok ||
+          resp.statusCode == HttpStatus.partialContent;
+      unawaited(
+        resp.detachSocket().then((s) => s.destroy()).catchError((_) {}),
+      );
+      _serverTranscodeSupported = ok;
+      return ok;
+    } catch (_) {
+      _serverTranscodeSupported = false;
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _applyQualitySelection({
+    required int val,
+    bool fromUser = true,
+    bool keepAutoAbr = false,
+  }) async {
     final p = _player;
     if (p == null) return;
 
@@ -1000,15 +1359,96 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
       }
     }
 
+    int? targetHeight;
+    bool nextDataSaver = false;
+    bool nextAutoAbr = keepAutoAbr;
+
+    if (val == -2) {
+      // Auto (ABR): Mobile defaults to 480p Data Saver, WiFi defaults to adaptive/original.
+      nextAutoAbr = true;
+      if (_isMobileTransport(_lastTransport)) {
+        nextDataSaver = true;
+        targetHeight = (_originalHeight == null || _originalHeight! > 480)
+            ? 480
+            : null;
+      } else {
+        nextDataSaver = false;
+        targetHeight = null;
+      }
+    } else if (val == -1) {
+      // Data Saver (480p low-data mode)
+      nextDataSaver = true;
+      nextAutoAbr = keepAutoAbr;
+      targetHeight = (_originalHeight == null || _originalHeight! > 480)
+          ? 480
+          : 360;
+    } else if (val == 0) {
+      nextDataSaver = false;
+      nextAutoAbr = keepAutoAbr;
+      targetHeight = null;
+    } else {
+      nextDataSaver = false;
+      nextAutoAbr = keepAutoAbr;
+      targetHeight = val;
+    }
+
+    if (fromUser && val != -2) {
+      nextAutoAbr = false;
+    }
+
+    setState(() {
+      _autoAbrMode = nextAutoAbr;
+      _dataSaverMode = nextDataSaver;
+      _selectedScaleHeight = targetHeight;
+    });
+
+    final curPos = _effectivePosition;
+    var usedServerTranscode = false;
+
+    if (targetHeight != null && _isRemoteStreamUrl) {
+      final hasTranscode = await _probeServerTranscodeAvailable(
+        targetHeight,
+        curPos.inSeconds,
+      );
+      if (!mounted) return;
+      if (hasTranscode) {
+        usedServerTranscode = true;
+        _lastKnownPosition = curPos;
+        _sliderValueMs = curPos.inMilliseconds.toDouble();
+        _activeTranscodeHeight = targetHeight;
+        _selectedScaleHeight = targetHeight;
+        _streamBaseOffset = Duration(seconds: curPos.inSeconds);
+        await _initAndOpen();
+        return;
+      }
+    }
+
+    // Returning from server-transcoded stream back to Original stream.
+    if (!usedServerTranscode &&
+        _activeTranscodeHeight != null &&
+        targetHeight == null) {
+      _lastKnownPosition = curPos;
+      _sliderValueMs = curPos.inMilliseconds.toDouble();
+      _activeTranscodeHeight = null;
+      _selectedScaleHeight = null;
+      _streamBaseOffset = Duration.zero;
+      await _initAndOpen();
+      return;
+    }
+
     if (p.platform is NativePlayer) {
+      final native = p.platform as NativePlayer;
       await _configureNativePlayerProperties(
-        p.platform as NativePlayer,
-        scaleHeight: height,
+        native,
+        scaleHeight: targetHeight,
         forceHwCheck: true,
       );
     }
     if (mounted) {
-      setState(() => _selectedScaleHeight = height);
+      setState(() {
+        _activeTranscodeHeight = null;
+        _selectedScaleHeight = targetHeight;
+      });
     }
   }
 
@@ -1108,7 +1548,10 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
   List<int> _availableQualityValues() {
     final orig = _originalHeight;
     final list = <int>[
-      0,
+      -1, // Data Saver (480p)
+      -2, // Auto (ABR)
+      0,  // Original
+      if (orig == null || orig > 1080) 1080,
       if (orig == null || orig > 720) 720,
       if (orig == null || orig > 480) 480,
       if (orig == null || orig > 360) 360,
@@ -1120,26 +1563,383 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
     return list;
   }
 
+  Widget _buildPlayerDownloadButton() {
+    return ListenableBuilder(
+      listenable: MovieDownloadService.instance,
+      builder: (btnContext, _) {
+        final dlSvc = MovieDownloadService.instance;
+        final existing = dlSvc.findByUrlOrKey(
+          url: widget.streamUrl,
+          progressKey: _effectiveProgressKey,
+        );
+        final isDownloading = existing?.isActive == true;
+        final isDone = existing?.isCompleted == true && existing?.hasLocalFile == true;
+
+        return IconButton(
+          tooltip: isDone
+              ? 'Downloaded'
+              : (isDownloading ? 'Downloading ${existing!.percentage}%' : 'Download Movie'),
+          onPressed: () async {
+            HapticFeedback.lightImpact();
+            if (isDone || isDownloading) {
+              if (!mounted) return;
+              ScaffoldMessenger.maybeOf(context)
+                ?..clearSnackBars()
+                ..showSnackBar(
+                  SnackBar(
+                    behavior: SnackBarBehavior.floating,
+                    backgroundColor: const Color(0xFF171C2A),
+                    content: Text(
+                      isDone
+                          ? 'Saved in Downloads/MRDb'
+                          : 'Downloading in background (${existing!.percentage}%)',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                );
+              return;
+            }
+            final clean = _cleanTitle(widget.title);
+            final res = await dlSvc.startUrlDownload(
+              id: MovieDownloadService.canonicalIdForUrl(widget.streamUrl),
+              title: clean.isNotEmpty ? clean : widget.title,
+              fileName: widget.title,
+              url: widget.streamUrl,
+              thumbUrl: widget.thumbnailUrl ?? '',
+              quality: widget.formatLabel ?? '',
+              progressKey: _effectiveProgressKey,
+              disabledAudioIndices: widget.disabledAudioIndices,
+            );
+            if (!mounted) return;
+            ScaffoldMessenger.maybeOf(context)
+              ?..clearSnackBars()
+              ..showSnackBar(
+                SnackBar(
+                  behavior: SnackBarBehavior.floating,
+                  backgroundColor: const Color(0xFF171C2A),
+                  content: Text(
+                    res.message,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              );
+          },
+          icon: isDownloading
+              ? SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CircularProgressIndicator(
+                        value: existing!.totalBytes > 0 ? existing.progress : null,
+                        strokeWidth: 2,
+                        color: _kAccent,
+                      ),
+                      const Icon(
+                        Icons.arrow_downward_rounded,
+                        color: _kAccent,
+                        size: 11,
+                      ),
+                    ],
+                  ),
+                )
+              : Icon(
+                  isDone
+                      ? Icons.download_done_rounded
+                      : Icons.download_rounded,
+                  color: isDone ? _kAccent : Colors.white,
+                  size: 21,
+                ),
+        );
+      },
+    );
+  }
+
+  Widget _buildOwnerDataPill() {
+    return ValueListenableBuilder<StreamNetworkStats>(
+      valueListenable: _streamProxy.stats,
+      builder: (_, net, _) {
+        final used = _isRemoteStreamUrl ? _displaySessionDownloadedBytes : 0;
+        final label = _isRemoteStreamUrl
+            ? StreamNetworkStats.formatDataBytes(used)
+            : '0 B • Offline';
+        return InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () {
+            _hideTimer?.cancel();
+            unawaited(_showOwnerDataUsageSheet());
+          },
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: _kAccent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: _kAccent.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.data_usage_rounded,
+                  color: _kAccent,
+                  size: 14,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildOwnerFloatingMeter() {
+    return Positioned(
+      top: 10,
+      right: 14,
+      child: SafeArea(
+        bottom: false,
+        child: ValueListenableBuilder<StreamNetworkStats>(
+          valueListenable: _streamProxy.stats,
+          builder: (_, net, _) {
+            final used = _isRemoteStreamUrl ? _displaySessionDownloadedBytes : 0;
+            final total = _displayTotalVideoBytes;
+            final usedStr = StreamNetworkStats.formatDataBytes(used);
+            final totalStr = StreamNetworkStats.formatDataBytes(total);
+            final speedStr = net.bytesPerSecond > 1024
+                ? ' • ${net.formattedSpeed()}'
+                : (total > used ? ' • Total $totalStr' : '');
+            return GestureDetector(
+              onTap: _showOwnerDataUsageSheet,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.58),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: _kAccent.withValues(alpha: 0.32)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.data_usage_rounded,
+                      color: _kAccent,
+                      size: 13,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      _isRemoteStreamUrl ? '$usedStr$speedStr' : '0 B net • Offline',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showOwnerDataUsageSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF141724),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) => ValueListenableBuilder<StreamNetworkStats>(
+            valueListenable: _streamProxy.stats,
+            builder: (_, net, _) {
+              final sessionBytes =
+                  _isRemoteStreamUrl ? _displaySessionDownloadedBytes : 0;
+              final totalVideoBytes = _displayTotalVideoBytes;
+              final savedBytes =
+                  _isRemoteStreamUrl ? _displayCacheSavedBytes : 0;
+              final aheadSec = math.max(
+                0.0,
+                (_bufferedPosition - _effectivePosition).inMilliseconds / 1000.0,
+              );
+              final fileLabel = !_isRemoteStreamUrl
+                  ? 'Local Offline File'
+                  : (net.totalBytes > 0
+                      ? net.formattedTotalFile()
+                      : 'Detecting...');
+              final speedLabel = !_isRemoteStreamUrl
+                  ? '0 B/s (Offline)'
+                  : (net.bytesPerSecond > 0
+                      ? net.formattedSpeed()
+                      : 'Idle (10s cap / paused)');
+
+              Widget statRow(String label, String value, {Color? valueColor}) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        label,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13,
+                        ),
+                      ),
+                      Text(
+                        value,
+                        style: TextStyle(
+                          color: valueColor ?? Colors.white,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }
+
+              return ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.data_usage_rounded,
+                          color: _kAccent,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Data Usage • ${_cleanTitle(widget.title)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  statRow(
+                    'Session Data Used',
+                    StreamNetworkStats.formatDataBytes(sessionBytes),
+                    valueColor: _kAccent,
+                  ),
+                  statRow(
+                    'Total Used (This Video)',
+                    StreamNetworkStats.formatDataBytes(totalVideoBytes),
+                  ),
+                  statRow(
+                    'Saved From Cache',
+                    StreamNetworkStats.formatDataBytes(savedBytes),
+                    valueColor: const Color(0xFF64D2FF),
+                  ),
+                  statRow('Video File Size', fileLabel),
+                  statRow('Live Speed', speedLabel),
+                  statRow(
+                    'Buffered Ahead',
+                    '${aheadSec.toStringAsFixed(1)}s / 10.0s max',
+                  ),
+                  const Divider(color: Colors.white12, height: 18),
+                  SwitchListTile(
+                    dense: true,
+                    activeThumbColor: _kAccent,
+                    title: const Text(
+                      'Show live meter during playback',
+                      style: TextStyle(color: Colors.white, fontSize: 13.5),
+                    ),
+                    value: _pinDataOverlay,
+                    onChanged: (v) async {
+                      setState(() => _pinDataOverlay = v);
+                      setSheetState(() {});
+                      try {
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setBool(_kOwnerPinMeterKey, v);
+                      } catch (_) {}
+                    },
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                        side: const BorderSide(color: Colors.white24),
+                      ),
+                      onPressed: () async {
+                        await _resetOwnerDataUsageForVideo();
+                        if (ctx.mounted) setSheetState(() {});
+                      },
+                      icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                      label: const Text('Reset Data Counter for This Video'),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    if (mounted && (_player?.state.playing ?? false)) {
+      _scheduleHideControls();
+    }
+  }
+
   Widget _buildQualityDropdownButton() {
-    final activeHeight = _selectedScaleHeight;
-    final origHeight = _originalHeight;
-    final pillLabel = activeHeight != null
-        ? '${activeHeight}p'
-        : (origHeight != null && origHeight > 0 ? '${origHeight}p' : 'HD');
+    final activeHeight = _activeTranscodeHeight ?? _selectedScaleHeight;
+    final selectedMenuVal = _dataSaverMode
+        ? -1
+        : (_autoAbrMode ? -2 : (activeHeight ?? 0));
+    final pillLabel = _dataSaverMode
+        ? 'Data Saver'
+        : (_autoAbrMode
+            ? (activeHeight != null ? 'Auto ${activeHeight}p' : 'Auto')
+            : (activeHeight != null ? '${activeHeight}p' : 'Original'));
     final options = _availableQualityValues();
 
     String qualityTitle(int val) {
-      if (val == 0) {
-        return origHeight != null && origHeight > 0
-            ? 'Original (${origHeight}p)'
-            : 'Original';
-      }
+      if (val == -1) return 'Data Saver';
+      if (val == -2) return 'Auto';
+      if (val == 0) return 'Original';
       return '${val}p';
-    }
-
-    String qualityHint(int val) {
-      if (val == 0) return 'Original stream';
-      return 'Display scale • Lighter cache';
     }
 
     return PopupMenuButton<int>(
@@ -1155,45 +1955,30 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
       onCanceled: _scheduleHideControls,
       onSelected: (val) {
         _scheduleHideControls();
-        unawaited(_applyScaleHeight(val == 0 ? null : val));
+        unawaited(_applyQualitySelection(val: val, fromUser: true));
       },
       itemBuilder: (_) => [
         for (final val in options)
           PopupMenuItem<int>(
             value: val,
-            height: 40,
+            height: 38,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
                   Icons.check_rounded,
                   size: 16,
-                  color: ((val == 0 && activeHeight == null) ||
-                          val == activeHeight)
-                      ? _kAccent
-                      : Colors.transparent,
+                  color: val == selectedMenuVal ? _kAccent : Colors.transparent,
                 ),
                 const SizedBox(width: 8),
                 Text(
                   qualityTitle(val),
                   style: TextStyle(
-                    color: ((val == 0 && activeHeight == null) ||
-                            val == activeHeight)
-                        ? _kAccent
-                        : Colors.white,
+                    color: val == selectedMenuVal ? _kAccent : Colors.white,
                     fontSize: 13.5,
-                    fontWeight: ((val == 0 && activeHeight == null) ||
-                            val == activeHeight)
+                    fontWeight: val == selectedMenuVal
                         ? FontWeight.w700
                         : FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  qualityHint(val),
-                  style: const TextStyle(
-                    color: Colors.white54,
-                    fontSize: 11,
                   ),
                 ),
               ],
@@ -1303,15 +2088,22 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
   Widget build(BuildContext context) {
     final p = _player;
     final duration = _effectiveDuration;
-    final maxMs = duration.inMilliseconds > 0
-        ? duration.inMilliseconds.toDouble()
+    final sliderMaxDuration = duration > Duration.zero
+        ? duration
+        : (_lastKnownPosition > Duration.zero
+            ? _lastKnownPosition
+            : Duration.zero);
+    final maxMs = sliderMaxDuration.inMilliseconds > 0
+        ? sliderMaxDuration.inMilliseconds.toDouble()
         : 1.0;
     final clampedPosMs = _sliderValueMs.clamp(0.0, maxMs);
     final clampedBufMs = _bufferedPosition.inMilliseconds
         .toDouble()
         .clamp(clampedPosMs, maxMs);
     final buffering = p?.state.buffering ?? false;
-    final showLoading = buffering || !_hasFirstFrame;
+    final hasPreCachedAhead = _hasFirstFrame &&
+        (!_isRemoteStreamUrl || (clampedBufMs - clampedPosMs) >= 1200);
+    final showLoading = !_hasFirstFrame || (buffering && !hasPreCachedAhead);
     final playing = p?.state.playing ?? false;
 
     return PopScope(
@@ -1662,6 +2454,12 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
               ),
             ),
 
+            if (_isOwner &&
+                !_showControls &&
+                _pinDataOverlay &&
+                _errorMessage == null)
+              _buildOwnerFloatingMeter(),
+
             // Top Bar (only occupies top strip so left/right gestures always work)
             Positioned(
               top: 0,
@@ -1700,7 +2498,9 @@ class _MkvStreamPlayerPageState extends State<MkvStreamPlayerPage> {
                               ),
                             ),
                           ),
-                          _buildQualityDropdownButton(),
+                          if (_isOwner) _buildOwnerDataPill(),
+                          if (_isRemoteStreamUrl) _buildQualityDropdownButton(),
+                          if (_isRemoteStreamUrl) _buildPlayerDownloadButton(),
                           IconButton(
                             tooltip: 'Audio Track',
                             icon: const Icon(
