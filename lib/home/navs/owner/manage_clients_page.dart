@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mrdb/constens/keys.dart';
 import 'package:mrdb/home/navs/owner/client_overview_page.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/network_service.dart';
 import 'package:mrdb/widgets/network_status_widgets.dart';
 
@@ -15,21 +16,124 @@ class ManageClientsPage extends StatefulWidget {
 }
 
 class _ManageClientsPageState extends State<ManageClientsPage> {
-  static const Color _kBgColor = Color(0xFF0D0D14);
-  static const Color _kCardBg = Color(0xFF151821);
-  static const Color _kCardBorder = Color(0xFF222634);
-  static const Color _kAccent = Color(0xFF00E5A0);
-  static const Color _kTextPrimary = Color(0xFFE6EDF3);
-  static const Color _kTextSecondary = Color(0xFF8B949E);
-  static const Color _kTextMuted = Color(0xFF5A6270);
+  AppPalette get _p => AppPalette.of(context);
+  Color get _kBgColor => _p.bg;
+  Color get _kCardBg => _p.surface;
+  Color get _kCardBorder => _p.border;
+  Color get _kAccent => _p.accent;
+  Color get _kTextPrimary => _p.textPrimary;
+  Color get _kTextSecondary => _p.textSecondary;
+  Color get _kTextMuted => _p.textMuted;
 
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  bool _cleaningLegacy = false;
 
   @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _cleanLegacyClientDocs() async {
+    if (_cleaningLegacy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _kCardBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: _kCardBorder),
+        ),
+        title: Text(
+          'Remove Legacy Client Docs?',
+          style: TextStyle(
+            color: _kTextPrimary,
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        content: Text(
+          'Delete all old device-ID documents from Firestore ("clints") and their subcollections? Active users are stored in "tg_users".',
+          style: TextStyle(color: _kTextSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: _kTextSecondary),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+              elevation: 0,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Delete Legacy',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _cleaningLegacy = true);
+    try {
+      final legacySnap = await FirebaseFirestore.instance
+          .collection('clints')
+          .get()
+          .timeout(const Duration(seconds: 10));
+      var deletedDocs = 0;
+      for (final doc in legacySnap.docs) {
+        for (final sub in const ['liked', 'ratings']) {
+          final subSnap = await doc.reference
+              .collection(sub)
+              .get()
+              .timeout(const Duration(seconds: 6));
+          for (final subDoc in subSnap.docs) {
+            await subDoc.reference.delete();
+          }
+        }
+        await doc.reference.delete();
+        deletedDocs++;
+      }
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              backgroundColor: _kCardBg,
+              content: Text(
+                deletedDocs > 0
+                    ? 'Removed $deletedDocs legacy client doc(s).'
+                    : 'No legacy client docs found.',
+                style: TextStyle(color: _kTextPrimary),
+              ),
+            ),
+          );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              backgroundColor: _kCardBg,
+              content: Text(
+                'Failed to clean legacy docs: $e',
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          );
+      }
+    } finally {
+      if (mounted) setState(() => _cleaningLegacy = false);
+    }
   }
 
   String _formatTimestamp(dynamic timestamp) {
@@ -115,7 +219,7 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                                         : 'App Release Not Set'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   color: _kTextPrimary,
                                   fontSize: 13.5,
                                   fontWeight: FontWeight.w700,
@@ -152,7 +256,7 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                               : 'Tap to set latest APK version & download URL',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: _kTextSecondary,
                             fontSize: 11.5,
                           ),
@@ -175,7 +279,7 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                     ),
                     child: Text(
                       hasConfig ? 'Edit' : 'Set',
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: _kAccent,
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
@@ -219,14 +323,38 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
         backgroundColor: _kBgColor,
         elevation: 0,
         surfaceTintColor: Colors.transparent,
-        title: const Text(
-          'Manage Clients',
+        title: Text(
+          'Manage Telegram Users',
           style: TextStyle(
             color: _kTextPrimary,
             fontSize: 19,
             fontWeight: FontWeight.bold,
           ),
         ),
+        actions: [
+          if (_cleaningLegacy)
+            Padding(
+              padding: const EdgeInsets.only(right: 16),
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: _kAccent,
+                ),
+              ),
+            )
+          else
+            IconButton(
+              tooltip: 'Remove legacy "clints" docs',
+              onPressed: _cleanLegacyClientDocs,
+              icon: Icon(
+                Icons.cleaning_services_rounded,
+                color: _kTextSecondary,
+                size: 20,
+              ),
+            ),
+        ],
       ),
       body: Column(
         children: [
@@ -245,14 +373,14 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
               child: TextField(
                 controller: _searchController,
                 onChanged: (val) => setState(() => _searchQuery = val.trim().toLowerCase()),
-                style: const TextStyle(color: _kTextPrimary, fontSize: 13.5),
+                style: TextStyle(color: _kTextPrimary, fontSize: 13.5),
                 decoration: InputDecoration(
-                  hintText: 'Search by model, brand, or ID...',
-                  hintStyle: const TextStyle(color: _kTextMuted, fontSize: 13),
-                  prefixIcon: const Icon(Icons.search_rounded, color: _kTextSecondary, size: 20),
+                  hintText: 'Search by @username, name, or Telegram ID...',
+                  hintStyle: TextStyle(color: _kTextMuted, fontSize: 13),
+                  prefixIcon: Icon(Icons.search_rounded, color: _kTextSecondary, size: 20),
                   suffixIcon: _searchQuery.isNotEmpty
                       ? IconButton(
-                          icon: const Icon(Icons.clear_rounded, color: _kTextSecondary, size: 18),
+                          icon: Icon(Icons.clear_rounded, color: _kTextSecondary, size: 18),
                           onPressed: () {
                             _searchController.clear();
                             setState(() => _searchQuery = '');
@@ -266,11 +394,11 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
             ),
           ),
 
-          // ── Clients List Stream ──────────────────────────────────────────
+          // ── Telegram Users List Stream ────────────────────────────────────
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
               stream: FirebaseFirestore.instance
-                  .collection(AppConstants.phone)
+                  .collection(AppConstants.tgUsersCollection)
                   .snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
@@ -285,16 +413,16 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                 if (snapshot.hasError) {
                   return NetworkStateView(
                     failureType: NetworkFailureType.serverOrBlocked,
-                    customMessage: 'Failed to load clients. Check your connection and try again.',
+                    customMessage: 'Failed to load Telegram users. Check your connection and try again.',
                     onRetry: () => setState(() {}),
                   );
                 }
 
                 final rawDocs = snapshot.data?.docs ?? [];
                 if (rawDocs.isEmpty) {
-                  return const Center(
+                  return Center(
                     child: Text(
-                      'No registered clients found.',
+                      'No connected Telegram users found.',
                       style: TextStyle(color: _kTextSecondary),
                     ),
                   );
@@ -303,16 +431,18 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                 // Filter docs by search query
                 final filteredDocs = rawDocs.where((doc) {
                   final data = doc.data() as Map<String, dynamic>;
-                  final brand = (data['brand'] ?? '').toString().toLowerCase();
-                  final model = (data['model'] ?? '').toString().toLowerCase();
+                  final uname = (data['username'] ?? '').toString().toLowerCase();
+                  final firstName = (data['firstName'] ?? '').toString().toLowerCase();
+                  final display = (data['displayName'] ?? '').toString().toLowerCase();
                   final id = doc.id.toLowerCase();
                   if (_searchQuery.isEmpty) return true;
-                  return brand.contains(_searchQuery) ||
-                      model.contains(_searchQuery) ||
+                  return uname.contains(_searchQuery) ||
+                      firstName.contains(_searchQuery) ||
+                      display.contains(_searchQuery) ||
                       id.contains(_searchQuery);
                 }).toList();
 
-                // Sort: owners first, then most recent
+                // Sort: owners first, then most recently active
                 filteredDocs.sort((a, b) {
                   final dataA = a.data() as Map<String, dynamic>;
                   final dataB = b.data() as Map<String, dynamic>;
@@ -321,8 +451,8 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                   if (isOwnerA != isOwnerB) {
                     return isOwnerB.compareTo(isOwnerA);
                   }
-                  final tA = dataA['createdAt'];
-                  final tB = dataB['createdAt'];
+                  final tA = dataA['lastSeenAt'] ?? dataA['createdAt'];
+                  final tB = dataB['lastSeenAt'] ?? dataB['createdAt'];
                   if (tA is Timestamp && tB is Timestamp) {
                     return tB.compareTo(tA);
                   }
@@ -336,11 +466,20 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                   itemBuilder: (context, index) {
                     final doc = filteredDocs[index];
                     final data = Map<String, dynamic>.from(doc.data() as Map);
-                    final brand = (data['brand'] ?? 'Unknown').toString().toUpperCase();
-                    final model = (data['model'] ?? 'Unknown Model').toString();
-                    final version = (data['version'] ?? 'N/A').toString();
+                    final uname = (data['username'] ?? '').toString().trim();
+                    final firstName = (data['firstName'] ?? '').toString().trim();
+                    final displayName = (data['displayName'] ?? '').toString().trim();
+                    final label = displayName.isNotEmpty
+                        ? displayName
+                        : (uname.isNotEmpty
+                              ? '@$uname'
+                              : (firstName.isNotEmpty
+                                    ? firstName
+                                    : 'Telegram #${doc.id}'));
                     final isOwner = data['owner'] == true;
-                    final dateStr = _formatTimestamp(data['createdAt']);
+                    final lastSeenStr = _formatTimestamp(
+                      data['lastSeenAt'] ?? data['createdAt'],
+                    );
 
                     return InkWell(
                       borderRadius: BorderRadius.circular(16),
@@ -375,12 +514,12 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                               decoration: BoxDecoration(
                                 color: isOwner
                                     ? Colors.amber.withValues(alpha: 0.12)
-                                    : const Color(0xFF64D2FF).withValues(alpha: 0.12),
+                                    : const Color(0xFF29B6F6).withValues(alpha: 0.14),
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Icon(
-                                isOwner ? Icons.verified_user_rounded : Icons.phone_android_rounded,
-                                color: isOwner ? Colors.amber : const Color(0xFF64D2FF),
+                                isOwner ? Icons.verified_user_rounded : Icons.send_rounded,
+                                color: isOwner ? Colors.amber : const Color(0xFF29B6F6),
                                 size: 20,
                               ),
                             ),
@@ -393,10 +532,10 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                                     children: [
                                       Flexible(
                                         child: Text(
-                                          '$brand $model',
+                                          label,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             color: _kTextPrimary,
                                             fontSize: 13.5,
                                             fontWeight: FontWeight.bold,
@@ -426,19 +565,19 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'Android $version • ID: ${doc.id.length > 12 ? "${doc.id.substring(0, 12)}..." : doc.id}',
+                                    'Telegram ID: ${doc.id}${firstName.isNotEmpty && label != firstName ? ' • $firstName' : ''}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       color: _kTextSecondary,
                                       fontSize: 11.5,
                                     ),
                                   ),
-                                  if (dateStr.isNotEmpty) ...[
+                                  if (lastSeenStr.isNotEmpty) ...[
                                     const SizedBox(height: 1),
                                     Text(
-                                      'Joined $dateStr',
-                                      style: const TextStyle(
+                                      'Active $lastSeenStr',
+                                      style: TextStyle(
                                         color: _kTextMuted,
                                         fontSize: 10.5,
                                       ),
@@ -448,7 +587,7 @@ class _ManageClientsPageState extends State<ManageClientsPage> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            const Icon(
+                            Icon(
                               Icons.arrow_forward_ios_rounded,
                               color: _kTextMuted,
                               size: 13,
@@ -478,13 +617,14 @@ class _ReleaseEditorDialog extends StatefulWidget {
 }
 
 class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
-  static const Color _kBgColor = Color(0xFF0D0D14);
-  static const Color _kCardBg = Color(0xFF151821);
-  static const Color _kCardBorder = Color(0xFF222634);
-  static const Color _kAccent = Color(0xFF00E5A0);
-  static const Color _kTextPrimary = Color(0xFFE6EDF3);
-  static const Color _kTextSecondary = Color(0xFF8B949E);
-  static const Color _kTextMuted = Color(0xFF5A6270);
+  AppPalette get _p => AppPalette.of(context);
+  Color get _kBgColor => _p.bg;
+  Color get _kCardBg => _p.surface;
+  Color get _kCardBorder => _p.border;
+  Color get _kAccent => _p.accent;
+  Color get _kTextPrimary => _p.textPrimary;
+  Color get _kTextSecondary => _p.textSecondary;
+  Color get _kTextMuted => _p.textMuted;
 
   late final TextEditingController _versionCtrl;
   late final TextEditingController _buildCtrl;
@@ -631,14 +771,14 @@ class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
                         color: _kAccent.withValues(alpha: 0.16),
                         borderRadius: BorderRadius.circular(11),
                       ),
-                      child: const Icon(
+                      child: Icon(
                         Icons.system_update_alt_rounded,
                         color: _kAccent,
                         size: 18,
                       ),
                     ),
                     const SizedBox(width: 10),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         'Manage App Release',
                         style: TextStyle(
@@ -652,7 +792,7 @@ class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(),
                       onPressed: _saving ? null : () => Navigator.pop(context),
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.close_rounded,
                         color: _kTextSecondary,
                         size: 20,
@@ -691,7 +831,7 @@ class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
                   keyboardType: TextInputType.url,
                   suffix: IconButton(
                     tooltip: 'Paste URL',
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.content_paste_rounded,
                       color: _kAccent,
                       size: 18,
@@ -731,7 +871,7 @@ class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
                   ),
                   child: Row(
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Force Update',
                           style: TextStyle(
@@ -770,13 +910,13 @@ class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
                         onPressed:
                             _saving ? null : () => Navigator.pop(context),
                         style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: _kCardBorder),
+                          side: BorderSide(color: _kCardBorder),
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
                         ),
-                        child: const Text(
+                        child: Text(
                           'Cancel',
                           style: TextStyle(
                             color: _kTextSecondary,
@@ -792,7 +932,7 @@ class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
                         onPressed: _saving ? null : _saveConfig,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: _kAccent,
-                          foregroundColor: const Color(0xFF0A0D14),
+                          foregroundColor: _p.accentForeground,
                           elevation: 0,
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           shape: RoundedRectangleBorder(
@@ -800,12 +940,12 @@ class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
                           ),
                         ),
                         child: _saving
-                            ? const SizedBox(
+                            ? SizedBox(
                                 width: 18,
                                 height: 18,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2,
-                                  color: Color(0xFF0A0D14),
+                                  color: _p.accentForeground,
                                 ),
                               )
                             : const Text(
@@ -840,7 +980,7 @@ class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
       children: [
         Text(
           label,
-          style: const TextStyle(
+          style: TextStyle(
             color: _kTextSecondary,
             fontSize: 11.5,
             fontWeight: FontWeight.w600,
@@ -857,10 +997,10 @@ class _ReleaseEditorDialogState extends State<_ReleaseEditorDialog> {
             controller: controller,
             keyboardType: keyboardType,
             maxLines: maxLines,
-            style: const TextStyle(color: _kTextPrimary, fontSize: 13),
+            style: TextStyle(color: _kTextPrimary, fontSize: 13),
             decoration: InputDecoration(
               hintText: hint,
-              hintStyle: const TextStyle(color: _kTextMuted, fontSize: 12.5),
+              hintStyle: TextStyle(color: _kTextMuted, fontSize: 12.5),
               border: InputBorder.none,
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 12,

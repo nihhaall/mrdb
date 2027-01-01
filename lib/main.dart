@@ -1,20 +1,22 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:device_preview_plus/device_preview_plus.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:mrdb/constens/keys.dart';
 import 'package:mrdb/firebase_options.dart';
-import 'package:mrdb/home/bottom_nav.dart';
 import 'package:mrdb/mrdb_splash_screen.dart';
 import 'package:mrdb/provider/client.dart';
 import 'package:mrdb/provider/favorites_provider.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/network_service.dart';
+import 'package:mrdb/services/telegram_auth_service.dart';
+import 'package:mrdb/widgets/telegram_connect_page.dart';
 import 'package:provider/provider.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -22,12 +24,12 @@ List all = [];
 String? userDeviceLanguageCode;
 
 Future<void> initializeApp(BuildContext context) async {
-  // Run language detection, movie pre-fetch, and device registration in parallel
-  // with bounded timeouts so slow/blocked mobile data never stalls the splash screen.
+  // Run language detection, movie pre-fetch, and Telegram session restore
+  // in parallel with bounded timeouts so slow/blocked mobile data never stalls splash.
   await Future.wait([
     _initUserLanguage(),
     _prefetchPopularMovies(),
-    _registerDeviceInfo(context),
+    _restoreTelegramAuth(context),
   ]);
 }
 
@@ -201,52 +203,18 @@ Future<void> _prefetchPopularMovies() async {
   }
 }
 
-Future<void> _registerDeviceInfo(BuildContext context) async {
-  // Register device info
+Future<void> _restoreTelegramAuth(BuildContext context) async {
   try {
-    final deviceInfo = DeviceInfoPlugin();
-    final preferences = await SharedPreferences.getInstance();
-    final syncedId = preferences.getString('phone_synced_id');
-    final oldSavedDev = preferences.getStringList('phone') ?? [];
-    final androidInfo = await deviceInfo.androidInfo;
-
-    if (context.mounted) {
+    final session = await TelegramAuthService.instance.loadSession();
+    if (session != null && context.mounted) {
       p.Provider.of<ClientProvider>(
         context,
         listen: false,
-      ).setClientId(androidInfo.id);
-    }
-
-    await preferences.setStringList('phone', [
-      androidInfo.brand,
-      androidInfo.model,
-      androidInfo.version.release,
-      androidInfo.id,
-    ]);
-
-    final bool isAlreadySynced =
-        syncedId == androidInfo.id ||
-        (oldSavedDev.isNotEmpty &&
-            oldSavedDev.length > 3 &&
-            oldSavedDev[3] == androidInfo.id &&
-            syncedId != null);
-
-    if (!isAlreadySynced && await NetworkService.instance.hasInternet()) {
-      await FirebaseFirestore.instance
-          .collection(AppConstants.phone)
-          .doc(androidInfo.id.toString())
-          .set({
-            "brand": androidInfo.brand,
-            "model": androidInfo.model,
-            "version": androidInfo.version.release,
-            "id": androidInfo.id,
-            "createdAt": FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true))
-          .timeout(const Duration(seconds: 4));
-      await preferences.setString('phone_synced_id', androidInfo.id);
+      ).setClientId(session.userDocId);
+      unawaited(TelegramAuthService.instance.syncUserProfileAndOwner(session));
     }
   } catch (e) {
-    debugPrint('Device registration error: $e');
+    debugPrint('Telegram auth restore error: $e');
   }
 }
 
@@ -254,7 +222,10 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   HttpOverrides.global = AppHttpOverrides();
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await Future.wait([
+    Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform),
+    AppThemeService.instance.load(),
+  ]);
   runApp(
     p.MultiProvider(
       providers: [
@@ -287,55 +258,49 @@ class MRDb extends StatelessWidget {
       onTap: () {
         FocusManager.instance.primaryFocus!.unfocus();
       },
-      child: MaterialApp(
-        navigatorKey: mrdbNavigatorKey,
-        theme: ThemeData(
-          brightness: Brightness.dark,
-          canvasColor: const Color(0xFF0D0D14),
-          scaffoldBackgroundColor: const Color(0xFF0D0D14),
-          colorScheme: const ColorScheme.dark(
-            surface: Color(0xFF0D0D14),
-            primary: Color(0xFF00E5A0),
-          ),
-          bottomSheetTheme: const BottomSheetThemeData(
-            backgroundColor: Colors.transparent,
-          ),
-          appBarTheme: const AppBarTheme(
-            backgroundColor: Color(0xFF0D0D14),
-            surfaceTintColor: Colors.transparent,
-          ),
-          pageTransitionsTheme: const PageTransitionsTheme(
-            builders: {
-              TargetPlatform.android: ZoomPageTransitionsBuilder(),
-              TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+      child: ValueListenableBuilder<ThemeMode>(
+        valueListenable: AppThemeService.instance.themeModeNotifier,
+        builder: (context, themeMode, _) {
+          return MaterialApp(
+            navigatorKey: mrdbNavigatorKey,
+            theme: AppThemeService.buildLightTheme(),
+            darkTheme: AppThemeService.buildDarkTheme(),
+            themeMode: themeMode,
+            themeAnimationDuration: Duration.zero,
+            debugShowCheckedModeBanner: false,
+            supportedLocales: const [
+              Locale('en'),
+              Locale('ml'),
+              Locale('ta'),
+              Locale('hi'),
+              Locale('te'),
+              Locale('kn'),
+              Locale('ja'),
+              Locale('ko'),
+              Locale('es'),
+              Locale('fr'),
+              Locale('de'),
+              Locale('pt'),
+            ],
+            builder: (context, child) {
+              wt = MediaQuery.of(context).size.width;
+              ht = MediaQuery.of(context).size.height;
+              final brightness = Theme.of(context).brightness;
+              return ThemeRevealScope(
+                key: const ValueKey<String>('mrdb_theme_reveal_scope'),
+                child: AnnotatedRegion<SystemUiOverlayStyle>(
+                  value: AppThemeService.overlayStyleFor(brightness),
+                  child: child ?? const SizedBox(),
+                ),
+              );
             },
-          ),
-        ),
-        debugShowCheckedModeBanner: false,
-        supportedLocales: const [
-          Locale('en'),
-          Locale('ml'),
-          Locale('ta'),
-          Locale('hi'),
-          Locale('te'),
-          Locale('kn'),
-          Locale('ja'),
-          Locale('ko'),
-          Locale('es'),
-          Locale('fr'),
-          Locale('de'),
-          Locale('pt'),
-        ],
-        builder: (context, child) {
-          wt = MediaQuery.of(context).size.width;
-          ht = MediaQuery.of(context).size.height;
-          return child ?? const SizedBox();
+            home: MrdbSplashScreen(
+              nextScreen: const TelegramAuthGate(),
+              minDisplayDuration: const Duration(milliseconds: 2100),
+              onInit: () => initializeApp(context),
+            ),
+          );
         },
-        home: MrdbSplashScreen(
-          nextScreen: const MainScreen(),
-          minDisplayDuration: const Duration(milliseconds: 2100),
-          onInit: () => initializeApp(context),
-        ),
       ),
     );
   }

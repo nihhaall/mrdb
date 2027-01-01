@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/network_service.dart';
 
 /// Full-section error/offline/slow-connection view with retry button.
@@ -18,6 +19,7 @@ class NetworkStateView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final bool isOffline = failureType == NetworkFailureType.noInternet;
     final bool isSlow = failureType == NetworkFailureType.slowOrTimeout;
 
@@ -28,8 +30,8 @@ class NetworkStateView extends StatelessWidget {
             : Icons.cloud_off_rounded);
 
     final Color accentColor = isOffline
-        ? const Color(0xFFFF6B6B)
-        : (isSlow ? const Color(0xFFFF9F1C) : const Color(0xFF00E5A0));
+        ? palette.danger
+        : (isSlow ? palette.upcomingAccent : palette.accent);
 
     final String title = isOffline
         ? 'No Internet Connection'
@@ -74,7 +76,7 @@ class NetworkStateView extends StatelessWidget {
               title,
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: Colors.white,
+                color: palette.textPrimary,
                 fontSize: compact ? 16 : 18.5,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.2,
@@ -85,7 +87,7 @@ class NetworkStateView extends StatelessWidget {
               subtitle,
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.62),
+                color: palette.textSecondary,
                 fontSize: compact ? 12.5 : 13.5,
                 height: 1.45,
               ),
@@ -100,7 +102,7 @@ class NetworkStateView extends StatelessWidget {
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: accentColor,
-                foregroundColor: const Color(0xFF0B0E16),
+                foregroundColor: palette.accentForeground,
                 elevation: 0,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 22,
@@ -135,9 +137,10 @@ class NetworkStatusBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final Color color = isOffline
-        ? const Color(0xFFFF6B6B)
-        : (isSlow ? const Color(0xFFFF9F1C) : const Color(0xFF00E5A0));
+        ? palette.danger
+        : (isSlow ? palette.upcomingAccent : palette.accent);
 
     final IconData icon = isOffline
         ? Icons.wifi_off_rounded
@@ -161,7 +164,7 @@ class NetworkStatusBanner extends StatelessWidget {
             child: Text(
               message,
               style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.9),
+                color: palette.textPrimary,
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),

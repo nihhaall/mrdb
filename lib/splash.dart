@@ -1,13 +1,10 @@
 import 'dart:async';
 import 'package:amicons/amicons.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
-import 'package:mrdb/home/bottom_nav.dart';
-import 'package:mrdb/provider/client.dart';
 import 'package:mrdb/services/network_service.dart';
-import 'package:provider/provider.dart';
+import 'package:mrdb/services/telegram_auth_service.dart';
+import 'package:mrdb/widgets/telegram_connect_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'main.dart';
@@ -54,77 +51,16 @@ class _SplashState extends State<Splash> {
     }
 
     try {
-      final deviceInfo = DeviceInfoPlugin();
-      SharedPreferences preferences = await SharedPreferences.getInstance();
-      final oldSavedDev = preferences.getStringList('phone') ?? [];
-      final androidInfo = await deviceInfo.androidInfo;
-
-      bool isAlreadySaved =
-          oldSavedDev.isNotEmpty &&
-          oldSavedDev.length > 3 &&
-          oldSavedDev[3] == androidInfo.id;
-
-      if (isAlreadySaved) {
-        if (mounted) {
-          Provider.of<ClientProvider>(
-            context,
-            listen: false,
-          ).setClientId(androidInfo.id);
-        }
-
-        await preferences.setStringList('phone', [
-          androidInfo.brand,
-          androidInfo.model,
-          androidInfo.version.release,
-          androidInfo.id,
-        ]);
-
-        if (mounted) {
-          setState(() {
-            isLoading = false;
-            hasError = false;
-          });
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(builder: (context) => MainScreen()),
-          );
-        }
-      } else {
-        await FirebaseFirestore.instance
-            .collection(AppConstants.phone)
-            .doc(androidInfo.id.toString())
-            .set({
-              "brand": androidInfo.brand,
-              "model": androidInfo.model,
-              "version": androidInfo.version.release,
-              "id": androidInfo.id,
-              "createdAt": FieldValue.serverTimestamp(),
-            }, SetOptions(merge: true));
-
-        await preferences.setStringList('phone', [
-          androidInfo.brand,
-          androidInfo.model,
-          androidInfo.version.release,
-          androidInfo.id,
-        ]);
-
-        if (mounted) {
-          Provider.of<ClientProvider>(
-            context,
-            listen: false,
-          ).setClientId(androidInfo.id);
-        }
-
-        if (mounted) {
-          setState(() {
-            isLoading = false;
-            hasError = false;
-          });
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(builder: (context) => MainScreen()),
-          );
-        }
+      await TelegramAuthService.instance.loadSession();
+      if (mounted) {
+        setState(() {
+          isLoading = false;
+          hasError = false;
+        });
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (context) => const TelegramAuthGate()),
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -132,7 +68,7 @@ class _SplashState extends State<Splash> {
           isLoading = false;
           hasError = true;
         });
-        showScaffoldMsg(context, txt: 'Device info error: $e');
+        showScaffoldMsg(context, txt: 'Startup error: $e');
       }
     }
   }

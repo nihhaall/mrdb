@@ -8,6 +8,7 @@ import 'package:mrdb/home/navs/downloads_page.dart';
 import 'package:mrdb/main.dart';
 import 'package:mrdb/services/app_update_service.dart';
 import 'package:mrdb/services/network_service.dart';
+import 'package:mrdb/services/partial_download_proxy_service.dart';
 import 'package:mrdb/services/telegram_stream_service.dart';
 import 'package:mrdb/widgets/mkv_stream_player_page.dart';
 import 'package:share_plus/share_plus.dart';
@@ -34,11 +35,13 @@ class MovieDownloadItem {
   final List<int> disabledAudioIndices;
   final MovieDownloadStatus status;
   final int receivedBytes;
+  final int contiguousBytes;
   final int totalBytes;
   final double speedBytesPerSec;
   final int activeConnections;
   final String filePath;
   final String contentUri;
+  final String partPath;
   final String relativePath;
   final String errorMessage;
   final int createdAt;
@@ -56,11 +59,13 @@ class MovieDownloadItem {
     this.disabledAudioIndices = const [],
     required this.status,
     this.receivedBytes = 0,
+    this.contiguousBytes = 0,
     this.totalBytes = 0,
     this.speedBytesPerSec = 0,
     this.activeConnections = 0,
     this.filePath = '',
     this.contentUri = '',
+    this.partPath = '',
     this.relativePath = '',
     this.errorMessage = '',
     this.createdAt = 0,
@@ -99,6 +104,20 @@ class MovieDownloadItem {
     final fp = filePath.trim();
     if (fp.isNotEmpty && File(fp).existsSync()) return true;
     return contentUri.trim().isNotEmpty;
+  }
+
+  int get watchableBytes {
+    if (isCompleted) return totalBytes > 0 ? totalBytes : receivedBytes;
+    if (contiguousBytes > 0) return contiguousBytes;
+    return 0;
+  }
+
+  bool get canWatchPartial {
+    if (isCompleted) return hasLocalFile;
+    final pp = partPath.trim();
+    return pp.isNotEmpty &&
+        watchableBytes >= 512 * 1024 &&
+        File(pp).existsSync();
   }
 
   String get etaLabel {
@@ -147,11 +166,13 @@ class MovieDownloadItem {
       disabledAudioIndices: disabled,
       status: status,
       receivedBytes: (json['receivedBytes'] as num?)?.toInt() ?? 0,
+      contiguousBytes: (json['contiguousBytes'] as num?)?.toInt() ?? 0,
       totalBytes: (json['totalBytes'] as num?)?.toInt() ?? 0,
       speedBytesPerSec: (json['speedBytesPerSec'] as num?)?.toDouble() ?? 0.0,
       activeConnections: (json['activeConnections'] as num?)?.toInt() ?? 0,
       filePath: (json['filePath'] ?? '').toString(),
       contentUri: (json['contentUri'] ?? '').toString(),
+      partPath: (json['partPath'] ?? '').toString(),
       relativePath: (json['relativePath'] ?? '').toString(),
       errorMessage: (json['errorMessage'] ?? '').toString(),
       createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
@@ -197,6 +218,12 @@ class MovieDownloadService extends ChangeNotifier {
 
   List<MovieDownloadItem> get items => _items;
 
+  @visibleForTesting
+  void replaceItemsForTest(List<MovieDownloadItem> items) {
+    _items = List<MovieDownloadItem>.unmodifiable(items);
+    notifyListeners();
+  }
+
   List<MovieDownloadItem> get activeAndPendingItems =>
       _items.where((i) => !i.isCompleted).toList(growable: false);
 
@@ -223,6 +250,15 @@ class MovieDownloadService extends ChangeNotifier {
     return sanitized.length <= 64
         ? sanitized
         : 'vid_${key.hashCode.toUnsigned(32).toRadixString(16)}';
+  }
+
+  MovieDownloadItem? findById(String id) {
+    final cleanId = id.trim();
+    if (cleanId.isEmpty) return null;
+    for (final dl in _items) {
+      if (dl.id == cleanId) return dl;
+    }
+    return null;
   }
 
   MovieDownloadItem? findForVideo(TelegramVideoItem item) {
@@ -525,6 +561,62 @@ class MovieDownloadService extends ChangeNotifier {
           initialPosition: startAt,
           thumbnailUrl: item.thumbUrl.isNotEmpty ? item.thumbUrl : null,
           disabledAudioIndices: item.disabledAudioIndices,
+        ),
+      ),
+    );
+  }
+
+  /// Plays the sequential downloaded prefix (`0 .. contiguousBytes`) of an
+  /// in-progress or paused movie via [PartialDownloadProxyService].
+  Future<void> openPartialPlayer(
+    BuildContext context,
+    MovieDownloadItem item,
+  ) async {
+    if (item.isCompleted && item.hasLocalFile) {
+      return openOfflinePlayer(context, item);
+    }
+    if (!item.canWatchPartial) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Still buffering the start of the video. Wait a few seconds and try again.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    final proxyUrl = await PartialDownloadProxyService.instance
+        .registerDownloadUrl(item);
+
+    Duration? startAt;
+    final pKey = item.progressKey.isNotEmpty ? item.progressKey : item.id;
+    final allProgress =
+        await TelegramStreamService.instance.getAllWatchProgress();
+    final prog = allProgress[pKey];
+    if (prog != null && prog.canResume) {
+      startAt = Duration(milliseconds: prog.positionMs);
+    }
+
+    if (!context.mounted) return;
+    final badge = item.totalBytes > 0
+        ? 'PARTIAL • ${item.percentage}%'
+        : 'PARTIAL';
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MkvStreamPlayerPage(
+          title: item.title,
+          streamUrl: proxyUrl,
+          formatLabel: badge,
+          progressKey: pKey,
+          initialPosition: startAt,
+          thumbnailUrl: item.thumbUrl.isNotEmpty ? item.thumbUrl : null,
+          disabledAudioIndices: item.disabledAudioIndices,
+          bypassLocalProxy: true,
+          allowDownload: false,
         ),
       ),
     );

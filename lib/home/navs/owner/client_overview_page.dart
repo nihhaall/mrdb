@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mrdb/constens/keys.dart';
 import 'package:mrdb/home/navs/first_page/preview_page.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/network_service.dart';
 import 'package:mrdb/widgets/network_status_widgets.dart';
 import 'package:shimmer/shimmer.dart';
@@ -25,13 +26,14 @@ class ClientOverviewPage extends StatefulWidget {
 }
 
 class _ClientOverviewPageState extends State<ClientOverviewPage> {
-  static const Color _kBgColor = Color(0xFF0D0D14);
-  static const Color _kCardBg = Color(0xFF151821);
-  static const Color _kCardBorder = Color(0xFF222634);
-  static const Color _kAccent = Color(0xFF00E5A0);
-  static const Color _kTextPrimary = Color(0xFFE6EDF3);
-  static const Color _kTextSecondary = Color(0xFF8B949E);
-  static const Color _kTextMuted = Color(0xFF5A6270);
+  AppPalette get _p => AppPalette.of(context);
+  Color get _kBgColor => _p.bg;
+  Color get _kCardBg => _p.surface;
+  Color get _kCardBorder => _p.border;
+  Color get _kAccent => _p.accent;
+  Color get _kTextPrimary => _p.textPrimary;
+  Color get _kTextSecondary => _p.textSecondary;
+  Color get _kTextMuted => _p.textMuted;
 
   late bool _isOwner;
   bool _isUpdatingOwner = false;
@@ -53,7 +55,7 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
     HapticFeedback.mediumImpact();
     try {
       await FirebaseFirestore.instance
-          .collection(AppConstants.phone)
+          .collection(AppConstants.tgUsersCollection)
           .doc(widget.clientId)
           .set({'owner': value}, SetOptions(merge: true))
           .timeout(const Duration(seconds: 6));
@@ -86,10 +88,16 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
 
   @override
   Widget build(BuildContext context) {
-    final brand = (widget.clientData['brand'] ?? 'Unknown').toString().toUpperCase();
-    final model = (widget.clientData['model'] ?? 'Unknown Model').toString();
-    final version = (widget.clientData['version'] ?? 'N/A').toString();
+    final uname = (widget.clientData['username'] ?? '').toString().trim();
+    final firstName = (widget.clientData['firstName'] ?? '').toString().trim();
+    final displayName = (widget.clientData['displayName'] ?? '').toString().trim();
+    final label = displayName.isNotEmpty
+        ? displayName
+        : (uname.isNotEmpty
+              ? '@$uname'
+              : (firstName.isNotEmpty ? firstName : 'Telegram #${widget.clientId}'));
     final createdAt = _formatTimestamp(widget.clientData['createdAt']);
+    final lastSeenAt = _formatTimestamp(widget.clientData['lastSeenAt']);
 
     return Scaffold(
       backgroundColor: _kBgColor,
@@ -101,17 +109,17 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '$brand $model',
+              label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 color: _kTextPrimary,
                 fontSize: 17,
                 fontWeight: FontWeight.bold,
               ),
             ),
-            const Text(
-              'Client Profile & Liked Movies',
+            Text(
+              'Telegram User & Liked Movies',
               style: TextStyle(
                 color: _kTextSecondary,
                 fontSize: 11.5,
@@ -125,8 +133,8 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ── Device Overview Card ─────────────────────────────────────────
-            _buildDeviceProfileCard(brand, model, version, createdAt),
+            // ── Telegram User Overview Card ──────────────────────────────────
+            _buildUserProfileCard(label, uname, firstName, createdAt, lastSeenAt),
             const SizedBox(height: 20),
 
             // ── Liked Movies Header ──────────────────────────────────────────
@@ -137,7 +145,7 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
                   children: [
                     const Icon(Icons.favorite_rounded, color: Color(0xFFFF4D6D), size: 18),
                     const SizedBox(width: 8),
-                    const Text(
+                    Text(
                       'Liked Movies',
                       style: TextStyle(
                         color: _kTextPrimary,
@@ -160,11 +168,12 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
     );
   }
 
-  Widget _buildDeviceProfileCard(
-    String brand,
-    String model,
-    String version,
+  Widget _buildUserProfileCard(
+    String label,
+    String uname,
+    String firstName,
     String createdAt,
+    String lastSeenAt,
   ) {
     return Container(
       padding: const EdgeInsets.all(16),
@@ -181,10 +190,10 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF64D2FF).withValues(alpha: 0.12),
+                  color: _p.telegramBlue.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.smartphone_rounded, color: Color(0xFF64D2FF), size: 22),
+                child: Icon(Icons.send_rounded, color: _p.telegramBlue, size: 22),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -195,10 +204,10 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
                       children: [
                         Flexible(
                           child: Text(
-                            '$brand $model',
+                            label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: _kTextPrimary,
                               fontSize: 15,
                               fontWeight: FontWeight.bold,
@@ -210,14 +219,14 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
-                              color: Colors.amber.withValues(alpha: 0.15),
+                              color: _p.warning.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(4),
-                              border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+                              border: Border.all(color: _p.warning.withValues(alpha: 0.3)),
                             ),
-                            child: const Text(
+                            child: Text(
                               'Owner',
                               style: TextStyle(
-                                color: Colors.amber,
+                                color: _p.warning,
                                 fontSize: 9.5,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -228,8 +237,10 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Android $version',
-                      style: const TextStyle(
+                      uname.isNotEmpty
+                          ? '@${uname.replaceFirst('@', '')}'
+                          : (firstName.isNotEmpty ? firstName : 'Telegram Account'),
+                      style: TextStyle(
                         color: _kTextSecondary,
                         fontSize: 12,
                       ),
@@ -240,10 +251,10 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
             ],
           ),
           const SizedBox(height: 14),
-          const Divider(height: 1, color: Color(0xFF1E2230)),
+          Divider(height: 1, color: _p.divider),
           const SizedBox(height: 12),
           _buildInfoRow(
-            'Client ID',
+            'Telegram ID',
             widget.clientId,
             isId: true,
             trailing: InkWell(
@@ -251,25 +262,29 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
               onTap: () {
                 HapticFeedback.lightImpact();
                 Clipboard.setData(ClipboardData(text: widget.clientId));
-                showScaffoldMsg(context, txt: 'Client ID copied to clipboard');
+                showScaffoldMsg(context, txt: 'Telegram ID copied');
               },
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 child: Icon(Icons.copy_rounded, color: _kAccent, size: 14),
               ),
             ),
           ),
           const SizedBox(height: 8),
           _buildInfoRow('First Seen', createdAt),
+          if (lastSeenAt != 'Unknown') ...[
+            const SizedBox(height: 8),
+            _buildInfoRow('Last Seen', lastSeenAt),
+          ],
           const SizedBox(height: 14),
-          const Divider(height: 1, color: Color(0xFF1E2230)),
+          Divider(height: 1, color: _p.divider),
           const SizedBox(height: 10),
 
           // ── Owner toggle ─────────────────────────────────────────────────
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Column(
+              Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
@@ -281,7 +296,7 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
                     ),
                   ),
                   Text(
-                    'Allows managing clients and viewing diagnostic data',
+                    'Allows managing users, streams & bot controls',
                     style: TextStyle(
                       color: _kTextSecondary,
                       fontSize: 11,
@@ -315,7 +330,7 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
       children: [
         Text(
           label,
-          style: const TextStyle(
+          style: TextStyle(
             color: _kTextMuted,
             fontSize: 12,
             fontWeight: FontWeight.w500,
@@ -354,7 +369,7 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
   Widget _buildLikedMoviesSection() {
     return StreamBuilder<QuerySnapshot>(
       stream: FirebaseFirestore.instance
-          .collection(AppConstants.phone)
+          .collection(AppConstants.tgUsersCollection)
           .doc(widget.clientId)
           .collection('liked')
           .where('delete', isEqualTo: false)
@@ -388,10 +403,10 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: _kCardBorder),
             ),
-            child: const Column(
+            child: Column(
               children: [
                 Icon(Icons.movie_outlined, color: _kTextMuted, size: 40),
-                SizedBox(height: 10),
+                const SizedBox(height: 10),
                 Text(
                   'No Liked Movies Yet',
                   style: TextStyle(
@@ -400,9 +415,9 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-                SizedBox(height: 4),
+                const SizedBox(height: 4),
                 Text(
-                  'This client has not added any favorites.',
+                  'This Telegram user has not added any favorites.',
                   style: TextStyle(
                     color: _kTextSecondary,
                     fontSize: 12,
@@ -475,18 +490,18 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
                                     : '${AppConstants.baseImageUrl}$poster',
                                 fit: BoxFit.cover,
                                 placeholder: (context, url) => Shimmer.fromColors(
-                                  baseColor: const Color(0xFF1E2230),
-                                  highlightColor: const Color(0xFF282E40),
-                                  child: Container(color: const Color(0xFF1E2230)),
+                                  baseColor: _p.shimmerBase,
+                                  highlightColor: _p.shimmerHighlight,
+                                  child: Container(color: _p.surfaceElevated),
                                 ),
-                                errorWidget: (context, url, error) => const Center(
+                                errorWidget: (context, url, error) => Center(
                                   child: Icon(Icons.broken_image_rounded, color: _kTextMuted, size: 24),
                                 ),
                               )
                             else
                               Container(
-                                color: const Color(0xFF1E2230),
-                                child: const Center(
+                                color: _p.surfaceElevated,
+                                child: Center(
                                   child: Icon(Icons.movie_rounded, color: _kTextMuted, size: 24),
                                 ),
                               ),
@@ -528,7 +543,7 @@ class _ClientOverviewPageState extends State<ClientOverviewPage> {
                           title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: _kTextPrimary,
                             fontSize: 11,
                             fontWeight: FontWeight.w600,

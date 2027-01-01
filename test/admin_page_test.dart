@@ -5,7 +5,7 @@ import 'package:mrdb/home/navs/owner/bot_manager_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('AdminPage renders Manage Clients and Bot Manager tiles', (
+  testWidgets('AdminPage renders Manage Telegram Users and Bot Manager tiles', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -15,7 +15,7 @@ void main() {
     );
 
     expect(find.text('Admin'), findsOneWidget);
-    expect(find.text('Manage Clients'), findsOneWidget);
+    expect(find.text('Manage Telegram Users'), findsOneWidget);
     expect(find.text('Bot Manager'), findsOneWidget);
   });
 

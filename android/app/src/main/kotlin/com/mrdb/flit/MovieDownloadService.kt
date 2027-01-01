@@ -38,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -534,6 +535,7 @@ class MovieDownloadService : Service() {
                 )
                 put("status", "queued")
                 put("receivedBytes", 0L)
+                put("contiguousBytes", 0L)
                 put("totalBytes", payload.optLong("totalBytes", 0L).coerceAtLeast(0L))
                 put("speedBytesPerSec", 0.0)
                 put("activeConnections", 0)
@@ -813,6 +815,7 @@ class MovieDownloadService : Service() {
             val finalSize = if (totalBytes > 0L) totalBytes else record.optLong("receivedBytes", 0L)
             record.put("status", "completed")
             record.put("receivedBytes", finalSize)
+            record.put("contiguousBytes", finalSize)
             record.put("totalBytes", finalSize)
             record.put("speedBytesPerSec", 0.0)
             record.put("activeConnections", 0)
@@ -876,7 +879,8 @@ class MovieDownloadService : Service() {
         }
 
         val initialReceived = AtomicLong(chunkWritten.sum())
-        val pendingQueue = ConcurrentLinkedQueue<Int>()
+        record.put("contiguousBytes", computeContiguousBytes(chunkWritten, totalBytes))
+        val pendingQueue = PriorityBlockingQueue<Int>()
         for (i in 0 until totalChunks) {
             if (chunkWritten[i] < chunkLengthAt(i, totalBytes)) {
                 pendingQueue.add(i)
@@ -885,6 +889,7 @@ class MovieDownloadService : Service() {
 
         if (pendingQueue.isEmpty()) {
             record.put("receivedBytes", totalBytes)
+            record.put("contiguousBytes", totalBytes)
             return true
         }
 
@@ -1042,6 +1047,7 @@ class MovieDownloadService : Service() {
                     lastTickBytes = currentBytes
 
                     record.put("receivedBytes", currentBytes)
+                    record.put("contiguousBytes", computeContiguousBytes(chunkWritten, totalBytes))
                     record.put("totalBytes", totalBytes)
                     record.put("speedBytesPerSec", emaSpeed)
                     record.put("activeConnections", throttleLimit.get().coerceAtLeast(1))
@@ -1071,6 +1077,7 @@ class MovieDownloadService : Service() {
 
             val finalBytes = initialReceived.get().coerceIn(0L, totalBytes)
             record.put("receivedBytes", finalBytes)
+            record.put("contiguousBytes", computeContiguousBytes(chunkWritten, totalBytes))
             record.put("chunkOffsets", snapshotOffsetsArray(chunkWritten))
 
             val reason = stopReasonForCurrent
@@ -1106,7 +1113,7 @@ class MovieDownloadService : Service() {
     private fun handleChunkRetry(
         chunkIdx: Int,
         retriesPerChunk: ConcurrentHashMap<Int, Int>,
-        pendingQueue: ConcurrentLinkedQueue<Int>,
+        pendingQueue: PriorityBlockingQueue<Int>,
         error: Exception,
     ): Boolean {
         val nextAttempt = (retriesPerChunk[chunkIdx] ?: 0) + 1
@@ -1121,6 +1128,17 @@ class MovieDownloadService : Service() {
         if (stopReasonForCurrent != null) return false
         pendingQueue.add(chunkIdx)
         return true
+    }
+
+    private fun computeContiguousBytes(chunkWritten: LongArray, totalBytes: Long): Long {
+        var contiguous = 0L
+        for (i in chunkWritten.indices) {
+            val chunkLen = chunkLengthAt(i, totalBytes)
+            val written = synchronized(chunkWritten) { chunkWritten[i] }.coerceIn(0L, chunkLen)
+            contiguous += written
+            if (written < chunkLen) break
+        }
+        return contiguous.coerceIn(0L, totalBytes)
     }
 
     private fun snapshotOffsetsArray(chunkWritten: LongArray): JSONArray {
@@ -1162,6 +1180,7 @@ class MovieDownloadService : Service() {
             if (reason == "pause") {
                 record.put("status", "paused")
                 record.put("receivedBytes", received)
+                record.put("contiguousBytes", received)
                 record.put("speedBytesPerSec", 0.0)
                 record.put("activeConnections", 0)
                 record.put("updatedAt", System.currentTimeMillis())
@@ -1172,6 +1191,7 @@ class MovieDownloadService : Service() {
             }
             if (reason == "network_lost" || !isNetworkAvailable()) {
                 record.put("receivedBytes", received)
+                record.put("contiguousBytes", received)
                 markWaitingForNetwork(record)
                 return false
             }
@@ -1234,6 +1254,7 @@ class MovieDownloadService : Service() {
                                 if (now - lastNotify >= 550L) {
                                     lastNotify = now
                                     record.put("receivedBytes", received)
+                                    record.put("contiguousBytes", received)
                                     if (totalBytes > 0L) record.put("totalBytes", totalBytes)
                                     record.put("speedBytesPerSec", emaSpeed)
                                     record.put("activeConnections", 1)
@@ -1258,6 +1279,7 @@ class MovieDownloadService : Service() {
                 if (stopReasonForCurrent != null) continue
                 if (!isNetworkAvailable()) {
                     record.put("receivedBytes", received)
+                    record.put("contiguousBytes", received)
                     markWaitingForNetwork(record)
                     return false
                 }

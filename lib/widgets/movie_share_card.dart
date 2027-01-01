@@ -26,10 +26,10 @@ class MovieShareCard extends StatelessWidget {
     return Container(
       width: 340,
       decoration: BoxDecoration(
-        color: const Color(0xFF0E1220),
+        color: const Color(0xFF0B0B0D),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: const Color(0xFF00E5A0).withValues(alpha: 0.35),
+          color: const Color(0xFFF5B800).withValues(alpha: 0.45),
           width: 1.2,
         ),
         boxShadow: [
@@ -55,7 +55,7 @@ class MovieShareCard extends StatelessWidget {
                   imageUrl: backdropUrl,
                   fit: BoxFit.cover,
                   errorWidget: (_, _, _) =>
-                      Container(color: const Color(0xFF161A2C)),
+                      Container(color: const Color(0xFF141418)),
                 ),
               ),
             Positioned(
@@ -70,8 +70,8 @@ class MovieShareCard extends StatelessWidget {
                     end: Alignment.bottomCenter,
                     colors: [
                       Colors.black.withValues(alpha: 0.3),
-                      const Color(0xFF0E1220).withValues(alpha: 0.85),
-                      const Color(0xFF0E1220),
+                      const Color(0xFF0B0B0D).withValues(alpha: 0.85),
+                      const Color(0xFF0B0B0D),
                     ],
                   ),
                 ),
@@ -94,10 +94,10 @@ class MovieShareCard extends StatelessWidget {
                           vertical: 4,
                         ),
                         decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.65),
+                          color: Colors.black.withValues(alpha: 0.72),
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
-                            color: const Color(0xFF00E5A0).withValues(alpha: 0.5),
+                            color: const Color(0xFFF5B800).withValues(alpha: 0.55),
                           ),
                         ),
                         child: const Row(
@@ -105,7 +105,7 @@ class MovieShareCard extends StatelessWidget {
                           children: [
                             Icon(
                               Icons.movie_filter_rounded,
-                              color: Color(0xFF00E5A0),
+                              color: Color(0xFFF5B800),
                               size: 13,
                             ),
                             SizedBox(width: 5),
@@ -198,7 +198,7 @@ class MovieShareCard extends StatelessWidget {
                               Text(
                                 year,
                                 style: const TextStyle(
-                                  color: Color(0xFF00E5A0),
+                                  color: Color(0xFFF5B800),
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -264,7 +264,7 @@ class MovieShareCard extends StatelessWidget {
                         Text(
                           'TMDB Verified',
                           style: TextStyle(
-                            color: Color(0xFF00E5A0),
+                            color: Color(0xFFF5B800),
                             fontSize: 10.5,
                             fontWeight: FontWeight.w700,
                           ),

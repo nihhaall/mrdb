@@ -4,6 +4,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mrdb/home/navs/first_page/preview_page.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 
 class RandomMoviePickerPage extends StatefulWidget {
   final Map<String, dynamic> pickedMovie;
@@ -199,6 +200,7 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final size = MediaQuery.of(context).size;
     final double wt = size.width;
     final double ht = size.height;
@@ -218,7 +220,7 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
         posterPath != 'undefined';
 
     return Scaffold(
-      backgroundColor: const Color(0xFF090A10),
+      backgroundColor: palette.bg,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -234,8 +236,8 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                     radius: 0.9 + (pulseVal * 0.15),
                     colors: [
                       _isFinalSelected
-                          ? const Color(0xFF00E5A0).withValues(alpha: 0.22)
-                          : const Color(0xFFFF9F1C).withValues(alpha: 0.16),
+                          ? palette.accent.withValues(alpha: 0.2)
+                          : palette.upcomingAccent.withValues(alpha: 0.15),
                       Colors.transparent,
                     ],
                   ),
@@ -266,15 +268,15 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                             icon: Container(
                               padding: const EdgeInsets.all(8),
                               decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.08),
+                                color: palette.surface,
                                 shape: BoxShape.circle,
                                 border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.12),
+                                  color: palette.border,
                                 ),
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.close_rounded,
-                                color: Colors.white70,
+                                color: palette.textSecondary,
                                 size: 19,
                               ),
                             ),
@@ -288,13 +290,13 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                             ),
                             decoration: BoxDecoration(
                               color: _isFinalSelected
-                                  ? const Color(0xFF00E5A0).withValues(alpha: 0.15)
-                                  : const Color(0xFFFF9F1C).withValues(alpha: 0.15),
+                                  ? palette.accent.withValues(alpha: 0.15)
+                                  : palette.upcomingAccent.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(20),
                               border: Border.all(
                                 color: _isFinalSelected
-                                    ? const Color(0xFF00E5A0).withValues(alpha: 0.4)
-                                    : const Color(0xFFFF9F1C).withValues(alpha: 0.4),
+                                    ? palette.accent.withValues(alpha: 0.4)
+                                    : palette.upcomingAccent.withValues(alpha: 0.4),
                                 width: 1,
                               ),
                             ),
@@ -306,8 +308,8 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                                       ? Icons.auto_awesome_rounded
                                       : Icons.movie_filter_rounded,
                                   color: _isFinalSelected
-                                      ? const Color(0xFF00E5A0)
-                                      : const Color(0xFFFF9F1C),
+                                      ? palette.accent
+                                      : palette.upcomingAccent,
                                   size: 14,
                                 ),
                                 const SizedBox(width: 6),
@@ -315,8 +317,8 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                                   _isFinalSelected ? 'MATCH FOUND' : 'MOVIE ROULETTE',
                                   style: TextStyle(
                                     color: _isFinalSelected
-                                        ? const Color(0xFF00E5A0)
-                                        : const Color(0xFFFF9F1C),
+                                        ? palette.accent
+                                        : palette.upcomingAccent,
                                     fontSize: 11,
                                     fontWeight: FontWeight.w800,
                                     letterSpacing: 1.1,
@@ -347,20 +349,22 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
                             color: _isFinalSelected
-                                ? const Color(0xFF00E5A0).withValues(alpha: 0.8)
-                                : const Color(0xFFFF9F1C).withValues(alpha: 0.45),
+                                ? palette.accent.withValues(alpha: 0.8)
+                                : palette.upcomingAccent.withValues(alpha: 0.45),
                             width: _isFinalSelected ? 2.5 : 1.5,
                           ),
                           boxShadow: [
                             BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.65),
+                              color: Colors.black.withValues(
+                                alpha: palette.isLight ? 0.16 : 0.65,
+                              ),
                               blurRadius: 24,
                               offset: const Offset(0, 8),
                             ),
                             BoxShadow(
                               color: (_isFinalSelected
-                                      ? const Color(0xFF00E5A0)
-                                      : const Color(0xFFFF9F1C))
+                                      ? palette.accent
+                                      : palette.upcomingAccent)
                                   .withValues(alpha: _isFinalSelected ? 0.35 : 0.18),
                               blurRadius: _isFinalSelected ? 30 : 16,
                               spreadRadius: _isFinalSelected ? 2 : 0,
@@ -378,14 +382,14 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                                   imageUrl: 'https://image.tmdb.org/t/p/w500$posterPath',
                                   fit: BoxFit.cover,
                                   placeholder: (context, url) => Container(
-                                    color: const Color(0xFF141722),
+                                    color: palette.surfaceElevated,
                                   ),
                                   errorWidget: (context, url, err) => Container(
-                                    color: const Color(0xFF141722),
-                                    child: const Center(
+                                    color: palette.surfaceElevated,
+                                    child: Center(
                                       child: Icon(
                                         Icons.movie_rounded,
-                                        color: Colors.white24,
+                                        color: palette.textMuted,
                                         size: 40,
                                       ),
                                     ),
@@ -393,11 +397,11 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                                 )
                               else
                                 Container(
-                                  color: const Color(0xFF141722),
-                                  child: const Center(
+                                  color: palette.surfaceElevated,
+                                  child: Center(
                                     child: Icon(
                                       Icons.movie_rounded,
-                                      color: Colors.white24,
+                                      color: palette.textMuted,
                                       size: 40,
                                     ),
                                   ),
@@ -479,16 +483,12 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: _isFinalSelected ? const Color(0xFF00E5A0) : Colors.white,
+                          color: _isFinalSelected
+                              ? palette.accent
+                              : palette.textPrimary,
                           fontSize: (ht * 0.024).clamp(16.0, 21.0),
                           fontWeight: FontWeight.w800,
                           letterSpacing: 0.3,
-                          shadows: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.8),
-                              blurRadius: 10,
-                            ),
-                          ],
                         ),
                       ),
                     ),
@@ -500,8 +500,8 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                       _statusText,
                       style: TextStyle(
                         color: _isFinalSelected
-                            ? Colors.white.withValues(alpha: 0.9)
-                            : const Color(0xFFFF9F1C),
+                            ? palette.textPrimary
+                            : palette.upcomingAccent,
                         fontSize: (ht * 0.017).clamp(12.0, 14.5),
                         fontWeight: FontWeight.w600,
                         letterSpacing: 0.2,
@@ -518,7 +518,7 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                           Container(
                             height: 5,
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.08),
+                              color: palette.border,
                               borderRadius: BorderRadius.circular(3),
                             ),
                             child: AnimatedBuilder(
@@ -529,16 +529,16 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                                   widthFactor: _progressController.value,
                                   child: Container(
                                     decoration: BoxDecoration(
-                                      gradient: const LinearGradient(
+                                      gradient: LinearGradient(
                                         colors: [
-                                          Color(0xFFFF9F1C),
-                                          Color(0xFF00E5A0),
+                                          palette.upcomingAccent,
+                                          palette.accent,
                                         ],
                                       ),
                                       borderRadius: BorderRadius.circular(3),
                                       boxShadow: [
                                         BoxShadow(
-                                          color: const Color(0xFF00E5A0).withValues(alpha: 0.5),
+                                          color: palette.accent.withValues(alpha: 0.4),
                                           blurRadius: 8,
                                         ),
                                       ],
@@ -554,7 +554,7 @@ class _RandomMoviePickerPageState extends State<RandomMoviePickerPage>
                                 ? 'Opening movie details...'
                                 : 'Selecting in $_secondsLeft s',
                             style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.35),
+                              color: palette.textMuted,
                               fontSize: 11.5,
                               fontWeight: FontWeight.w500,
                             ),

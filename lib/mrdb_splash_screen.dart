@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 
 class MrdbSplashScreen extends StatefulWidget {
   const MrdbSplashScreen({
@@ -25,11 +26,11 @@ class MrdbSplashScreen extends StatefulWidget {
 
 class _MrdbSplashScreenState extends State<MrdbSplashScreen>
     with TickerProviderStateMixin {
-  // MRDb obsidian cinema palette matching Home & App Icon
-  static const Color _bgColor = Color(0xFF06080F);
-  static const Color _accentEmerald = Color(0xFF00E5A0);
-  static const Color _accentCyan = Color(0xFF00B0FF);
-  static const Color _accentGold = Color(0xFFFFCA64);
+  // MRDb Cinema Gold & Pure Dark/White palette
+  static const Color _bgColor = Color(0xFF000000);
+  static const Color _accentEmerald = Color(0xFFF5B800);
+  static const Color _accentCyan = Color(0xFFFFFFFF);
+  static const Color _accentGold = Color(0xFFF2B705);
   static const Color _accentRose = Color(0xFFFF5E97);
   static const Color _accentViolet = Color(0xFF7C5CFF);
 
@@ -47,7 +48,7 @@ class _MrdbSplashScreenState extends State<MrdbSplashScreen>
     _SplashFeatureTag(
       icon: Icons.play_circle_rounded,
       label: 'Trailers & HD Stream',
-      color: _accentCyan,
+      color: _accentGold,
     ),
   ];
 
@@ -206,13 +207,15 @@ class _MrdbSplashScreenState extends State<MrdbSplashScreen>
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final activeTag = _featureTags[_currentTagIndex];
+    final baseBg = palette.isLight ? palette.bg : _bgColor;
 
     return AnimatedBuilder(
       animation: _exitProgress,
       builder: (context, child) {
         final exitT = _exitProgress.value;
-        final bg = Color.lerp(_bgColor, Colors.black, exitT)!;
+        final bg = Color.lerp(baseBg, palette.bg, exitT)!;
 
         return Scaffold(
           backgroundColor: bg,
@@ -266,9 +269,7 @@ class _MrdbSplashScreenState extends State<MrdbSplashScreen>
                                   Text(
                                     'Movie Research Database',
                                     style: TextStyle(
-                                      color: Colors.white.withValues(
-                                        alpha: 0.62,
-                                      ),
+                                      color: palette.textSecondary,
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w500,
                                       letterSpacing: 0.7,
@@ -300,7 +301,7 @@ class _MrdbSplashScreenState extends State<MrdbSplashScreen>
                         Text(
                           'Getting things ready',
                           style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.42),
+                            color: palette.textMuted,
                             fontSize: 11,
                             fontWeight: FontWeight.w500,
                             letterSpacing: 0.4,
@@ -309,8 +310,8 @@ class _MrdbSplashScreenState extends State<MrdbSplashScreen>
                         const SizedBox(height: 10),
                         _CinemaShimmerBar(
                           controller: _progressController,
-                          primaryColor: _accentEmerald,
-                          secondaryColor: _accentCyan,
+                          primaryColor: palette.accent,
+                          secondaryColor: palette.secondary,
                         ),
                       ],
                     ),
@@ -656,13 +657,14 @@ class _MrdbWordmark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return RichText(
-      text: const TextSpan(
+      text: TextSpan(
         children: [
           TextSpan(
             text: 'MR',
             style: TextStyle(
-              color: Colors.white,
+              color: palette.textPrimary,
               fontSize: 30,
               fontWeight: FontWeight.w900,
               letterSpacing: 1.0,
@@ -671,7 +673,7 @@ class _MrdbWordmark extends StatelessWidget {
           TextSpan(
             text: 'Db',
             style: TextStyle(
-              color: _MrdbSplashScreenState._accentEmerald,
+              color: palette.accent,
               fontSize: 30,
               fontWeight: FontWeight.w900,
               letterSpacing: 1.0,
@@ -694,15 +696,16 @@ class _FriendlyCapabilityPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return AnimatedContainer(
       duration: const Duration(milliseconds: 280),
       curve: Curves.easeOutCubic,
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0xFF111524).withValues(alpha: 0.9),
+        color: palette.surface.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(999),
         border: Border.all(
-          color: item.color.withValues(alpha: 0.30),
+          color: item.color.withValues(alpha: 0.35),
           width: 1,
         ),
       ),
@@ -729,7 +732,7 @@ class _FriendlyCapabilityPill extends StatelessWidget {
             Text(
               item.label,
               style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.86),
+                color: palette.textPrimary,
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.25,
@@ -759,6 +762,7 @@ class _CinemaShimmerBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return ClipRRect(
       borderRadius: BorderRadius.circular(999),
       child: SizedBox(
@@ -766,7 +770,7 @@ class _CinemaShimmerBar extends StatelessWidget {
         height: _trackHeight,
         child: Stack(
           children: [
-            Container(color: Colors.white.withValues(alpha: 0.10)),
+            Container(color: palette.border),
             AnimatedBuilder(
               animation: controller,
               builder: (context, _) {

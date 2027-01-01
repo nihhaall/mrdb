@@ -71,9 +71,25 @@ class FavoritesProvider extends ChangeNotifier {
   }
 
   void updateClient(String? newClientId) {
-    if (newClientId == null || newClientId.isEmpty) return;
-    if (_clientId == newClientId && _subscription != null) return;
-    _clientId = newClientId;
+    final clean = (newClientId == null || newClientId.trim().isEmpty)
+        ? null
+        : newClientId.trim();
+    if (clean == null) {
+      _subscription?.cancel();
+      _subscription = null;
+      _initialLoadTimer?.cancel();
+      if (_clientId != null || _favorites.isNotEmpty || _likedMovieIds.isNotEmpty) {
+        _clientId = null;
+        _favorites = [];
+        _likedMovieIds.clear();
+        _isLoading = false;
+        _hasError = false;
+        notifyListeners();
+      }
+      return;
+    }
+    if (_clientId == clean && _subscription != null) return;
+    _clientId = clean;
     _subscribeToFavorites();
   }
 
@@ -102,7 +118,7 @@ class FavoritesProvider extends ChangeNotifier {
     });
 
     _subscription = FirebaseFirestore.instance
-        .collection(AppConstants.phone)
+        .collection(AppConstants.tgUsersCollection)
         .doc(_clientId)
         .collection('liked')
         .where('delete', isEqualTo: false)
@@ -174,7 +190,7 @@ class FavoritesProvider extends ChangeNotifier {
 
     try {
       final snapshot = await FirebaseFirestore.instance
-          .collection(AppConstants.phone)
+          .collection(AppConstants.tgUsersCollection)
           .doc(_clientId)
           .collection('liked')
           .where('delete', isEqualTo: false)
@@ -307,7 +323,7 @@ class FavoritesProvider extends ChangeNotifier {
 
     try {
       await FirebaseFirestore.instance
-          .collection(AppConstants.phone)
+          .collection(AppConstants.tgUsersCollection)
           .doc(_clientId)
           .collection('liked')
           .doc(idStr)
@@ -340,7 +356,7 @@ class FavoritesProvider extends ChangeNotifier {
 
     try {
       await FirebaseFirestore.instance
-          .collection(AppConstants.phone)
+          .collection(AppConstants.tgUsersCollection)
           .doc(_clientId)
           .collection('liked')
           .doc(idStr)
@@ -367,7 +383,7 @@ class FavoritesProvider extends ChangeNotifier {
 
     try {
       await FirebaseFirestore.instance
-          .collection(AppConstants.phone)
+          .collection(AppConstants.tgUsersCollection)
           .doc(_clientId)
           .collection('liked')
           .doc(idStr)
@@ -396,7 +412,7 @@ class FavoritesProvider extends ChangeNotifier {
         final docId = (fav['id'] ?? fav['movId'])?.toString();
         if (docId != null && docId.isNotEmpty) {
           final docRef = FirebaseFirestore.instance
-              .collection(AppConstants.phone)
+              .collection(AppConstants.tgUsersCollection)
               .doc(_clientId)
               .collection('liked')
               .doc(docId);
@@ -423,7 +439,7 @@ class FavoritesProvider extends ChangeNotifier {
     }
     try {
       final snap = await FirebaseFirestore.instance
-          .collection(AppConstants.phone)
+          .collection(AppConstants.tgUsersCollection)
           .doc(_clientId)
           .collection('ratings')
           .get()

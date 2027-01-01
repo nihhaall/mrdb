@@ -8,6 +8,7 @@ import 'package:mrdb/constens/keys.dart';
 import 'package:mrdb/home/bottom_nav.dart';
 import 'package:mrdb/home/navs/first_page/preview_page.dart';
 import 'package:mrdb/provider/favorites_provider.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/widgets/network_status_widgets.dart';
 import 'package:provider/provider.dart' as p;
 import 'package:shimmer/shimmer.dart';
@@ -47,6 +48,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
 
   Future<void> _showClearAllBottomSheet(FavoritesProvider favProvider) async {
     HapticFeedback.lightImpact();
+    final palette = AppPalette.of(context);
     final count = favProvider.count;
     final confirmed = await showModalBottomSheet<bool>(
       context: context,
@@ -54,10 +56,10 @@ class _FavoriteState extends ConsumerState<Favorite> {
       isScrollControlled: true,
       builder: (ctx) => Container(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-        decoration: const BoxDecoration(
-          color: Color(0xFF141622),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          border: Border(top: BorderSide(color: Color(0xFF282D3D), width: 1)),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border(top: BorderSide(color: palette.border, width: 1)),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -66,7 +68,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
               width: 36,
               height: 4,
               decoration: BoxDecoration(
-                color: Colors.white24,
+                color: palette.border,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
@@ -75,20 +77,20 @@ class _FavoriteState extends ConsumerState<Favorite> {
               width: 58,
               height: 58,
               decoration: BoxDecoration(
-                color: const Color(0xFFFF4D4D).withValues(alpha: 0.12),
+                color: palette.danger.withValues(alpha: 0.12),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(
+              child: Icon(
                 Icons.delete_sweep_rounded,
-                color: Color(0xFFFF5252),
+                color: palette.danger,
                 size: 28,
               ),
             ),
             const SizedBox(height: 16),
-            const Text(
+            Text(
               'Clear All Favorites?',
               style: TextStyle(
-                color: Colors.white,
+                color: palette.textPrimary,
                 fontSize: 18,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.3,
@@ -98,8 +100,8 @@ class _FavoriteState extends ConsumerState<Favorite> {
             Text(
               'This will remove all $count movies from your favorites watchlist.',
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white60,
+              style: TextStyle(
+                color: palette.textSecondary,
                 fontSize: 13.5,
                 height: 1.45,
               ),
@@ -111,16 +113,16 @@ class _FavoriteState extends ConsumerState<Favorite> {
                   child: OutlinedButton(
                     onPressed: () => Navigator.pop(ctx, false),
                     style: OutlinedButton.styleFrom(
-                      side: const BorderSide(color: Color(0xFF2A2F42)),
+                      side: BorderSide(color: palette.border),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
-                    child: const Text(
+                    child: Text(
                       'Cancel',
                       style: TextStyle(
-                        color: Colors.white70,
+                        color: palette.textSecondary,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -131,7 +133,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
                   child: ElevatedButton(
                     onPressed: () => Navigator.pop(ctx, true),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFE53935),
+                      backgroundColor: palette.danger,
                       elevation: 0,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
@@ -282,13 +284,14 @@ class _FavoriteState extends ConsumerState<Favorite> {
                     ''
               : '');
 
+    final startColor = AppPalette.of(flightContext).textPrimary;
     return AnimatedBuilder(
       animation: curved,
       builder: (context, child) {
         return DefaultTextStyle(
           style: TextStyle.lerp(
-            const TextStyle(
-              color: Colors.white,
+            TextStyle(
+              color: startColor,
               fontSize: 14,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.2,
@@ -376,6 +379,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final favProvider = p.Provider.of<FavoritesProvider>(context);
     final allFavorites = favProvider.favorites;
     final screenWidth = MediaQuery.of(context).size.width;
@@ -395,15 +399,20 @@ class _FavoriteState extends ConsumerState<Favorite> {
         ref.read(currentIndexProvider.notifier).state = 0;
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFF0D0D14),
+        backgroundColor: palette.bg,
         body: SafeArea(
           bottom: false,
           child: Column(
             children: [
-              _buildHeader(favProvider),
-              _buildSearchBar(allFavorites.isNotEmpty),
+              _buildHeader(favProvider, palette),
+              _buildSearchBar(allFavorites.isNotEmpty, palette),
               Expanded(
-                child: _buildBody(favProvider, filteredFavorites, screenWidth),
+                child: _buildBody(
+                  favProvider,
+                  filteredFavorites,
+                  screenWidth,
+                  palette,
+                ),
               ),
             ],
           ),
@@ -412,7 +421,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
     );
   }
 
-  Widget _buildHeader(FavoritesProvider favProvider) {
+  Widget _buildHeader(FavoritesProvider favProvider, AppPalette palette) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
       child: Row(
@@ -424,16 +433,16 @@ class _FavoriteState extends ConsumerState<Favorite> {
             children: [
               Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Amicons.iconly_heart_fill,
-                    color: Color(0xFF00E5A0),
+                    color: palette.accent,
                     size: 22,
                   ),
                   const SizedBox(width: 8),
-                  const Text(
+                  Text(
                     'Favorites',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: palette.textPrimary,
                       fontSize: 24,
                       fontWeight: FontWeight.w800,
                       letterSpacing: -0.5,
@@ -446,8 +455,8 @@ class _FavoriteState extends ConsumerState<Favorite> {
                 favProvider.isLoading
                     ? 'Loading your collection...'
                     : '${favProvider.count} ${favProvider.count == 1 ? 'movie' : 'movies'} saved',
-                style: const TextStyle(
-                  color: Colors.white54,
+                style: TextStyle(
+                  color: palette.textSecondary,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                 ),
@@ -473,10 +482,10 @@ class _FavoriteState extends ConsumerState<Favorite> {
                       vertical: 7,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF161824),
+                      color: palette.surface,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: const Color(0xFF282D3D),
+                        color: palette.border,
                         width: 1,
                       ),
                     ),
@@ -485,20 +494,20 @@ class _FavoriteState extends ConsumerState<Favorite> {
                       children: [
                         if (_isClearing)
                           LoadingAnimationWidget.threeArchedCircle(
-                            color: Colors.white70,
+                            color: palette.textSecondary,
                             size: 14,
                           )
                         else
-                          const Icon(
+                          Icon(
                             Icons.delete_outline_rounded,
-                            color: Colors.white70,
+                            color: palette.textSecondary,
                             size: 16,
                           ),
                         const SizedBox(width: 5),
-                        const Text(
+                        Text(
                           'Clear',
                           style: TextStyle(
-                            color: Colors.white70,
+                            color: palette.textSecondary,
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                           ),
@@ -514,18 +523,18 @@ class _FavoriteState extends ConsumerState<Favorite> {
     );
   }
 
-  Widget _buildSearchBar(bool hasFavorites) {
+  Widget _buildSearchBar(bool hasFavorites, AppPalette palette) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
       child: Container(
         height: 44,
         decoration: BoxDecoration(
-          color: const Color(0xFF141722),
+          color: palette.surface,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: _searchController.text.isNotEmpty
-                ? const Color(0xFF00E5A0).withValues(alpha: 0.5)
-                : const Color(0xFF222738),
+                ? palette.accent.withValues(alpha: 0.5)
+                : palette.border,
             width: 1,
           ),
         ),
@@ -533,21 +542,21 @@ class _FavoriteState extends ConsumerState<Favorite> {
           controller: _searchController,
           enabled: hasFavorites || _searchController.text.isNotEmpty,
           textCapitalization: TextCapitalization.words,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: palette.textPrimary,
             fontSize: 13.5,
             fontWeight: FontWeight.w500,
           ),
-          cursorColor: const Color(0xFF00E5A0),
+          cursorColor: palette.accent,
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
             border: InputBorder.none,
             isDense: true,
             hintText: 'Search in favorites...',
-            hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
-            prefixIcon: const Icon(
+            hintStyle: TextStyle(color: palette.textMuted, fontSize: 13),
+            prefixIcon: Icon(
               Icons.search_rounded,
-              color: Color(0xFF00E5A0),
+              color: palette.accent,
               size: 20,
             ),
             suffixIcon: _searchController.text.isNotEmpty
@@ -556,9 +565,9 @@ class _FavoriteState extends ConsumerState<Favorite> {
                       _searchController.clear();
                       setState(() {});
                     },
-                    child: const Icon(
+                    child: Icon(
                       Icons.close_rounded,
-                      color: Colors.white54,
+                      color: palette.textSecondary,
                       size: 18,
                     ),
                   )
@@ -574,9 +583,10 @@ class _FavoriteState extends ConsumerState<Favorite> {
     FavoritesProvider favProvider,
     List<Map<String, dynamic>> filteredFavorites,
     double screenWidth,
+    AppPalette palette,
   ) {
     if (favProvider.isLoading) {
-      return _buildShimmerLoading(screenWidth);
+      return _buildShimmerLoading(screenWidth, palette);
     }
 
     if (favProvider.hasError && favProvider.isEmpty) {
@@ -588,17 +598,17 @@ class _FavoriteState extends ConsumerState<Favorite> {
     }
 
     if (favProvider.isEmpty) {
-      return _buildEmptyState();
+      return _buildEmptyState(palette);
     }
 
     if (filteredFavorites.isEmpty && _searchController.text.isNotEmpty) {
-      return _buildNotFoundState();
+      return _buildNotFoundState(palette);
     }
 
     return RefreshIndicator(
       onRefresh: favProvider.refresh,
-      color: const Color(0xFF00E5A0),
-      backgroundColor: const Color(0xFF141722),
+      color: palette.accent,
+      backgroundColor: palette.surface,
       child: GridView.builder(
         padding: EdgeInsets.fromLTRB(
           screenWidth * 0.04,
@@ -618,7 +628,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
         ),
         itemBuilder: (context, index) {
           final item = filteredFavorites[index];
-          return _buildFavoriteCard(item, index, favProvider);
+          return _buildFavoriteCard(item, index, favProvider, palette);
         },
       ),
     );
@@ -628,6 +638,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
     Map<String, dynamic> item,
     int index,
     FavoritesProvider favProvider,
+    AppPalette palette,
   ) {
     final movieId = item['movId'] ?? item['id'];
     final title = (item['title'] ?? item['name'] ?? 'Unknown').toString();
@@ -661,18 +672,18 @@ class _FavoriteState extends ConsumerState<Favorite> {
                               imageUrl: posterUrl,
                               fit: BoxFit.cover,
                               placeholder: (context, url) => Container(
-                                color: const Color(0xFF1B1F2A),
+                                color: palette.surfaceElevated,
                                 child: Center(
                                   child: LoadingAnimationWidget.fallingDot(
-                                    color: Colors.green,
+                                    color: palette.accent,
                                     size: 30,
                                   ),
                                 ),
                               ),
                               errorWidget: (context, url, error) =>
-                                  _buildErrorPoster(),
+                                  _buildErrorPoster(palette),
                             )
-                          : _buildErrorPoster(),
+                          : _buildErrorPoster(palette),
                     ),
                   ),
 
@@ -766,8 +777,8 @@ class _FavoriteState extends ConsumerState<Favorite> {
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: palette.textPrimary,
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.2,
@@ -781,8 +792,8 @@ class _FavoriteState extends ConsumerState<Favorite> {
               year,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white54,
+              style: TextStyle(
+                color: palette.textSecondary,
                 fontSize: 11.5,
                 fontWeight: FontWeight.w500,
               ),
@@ -793,18 +804,18 @@ class _FavoriteState extends ConsumerState<Favorite> {
     );
   }
 
-  Widget _buildErrorPoster() {
+  Widget _buildErrorPoster(AppPalette palette) {
     return Container(
-      color: const Color(0xFF1B1F2A),
+      color: palette.surfaceElevated,
       child: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.movie_outlined, color: Colors.grey.shade600, size: 28),
+            Icon(Icons.movie_outlined, color: palette.textMuted, size: 28),
             const SizedBox(height: 4),
             Text(
               'No Poster',
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+              style: TextStyle(color: palette.textMuted, fontSize: 11),
             ),
           ],
         ),
@@ -812,15 +823,15 @@ class _FavoriteState extends ConsumerState<Favorite> {
     );
   }
 
-  Widget _buildShimmerLoading(double screenWidth) {
+  Widget _buildShimmerLoading(double screenWidth, AppPalette palette) {
     return Shimmer(
       direction: ShimmerDirection.rtl,
       period: const Duration(milliseconds: 700),
       gradient: LinearGradient(
         colors: [
-          Colors.grey.shade800,
-          Colors.grey.shade600,
-          Colors.grey.shade800,
+          palette.shimmerBase,
+          palette.shimmerHighlight,
+          palette.shimmerBase,
         ],
         stops: const [0.0, 0.5, 1.0],
         begin: Alignment.topLeft,
@@ -843,7 +854,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
         ),
         itemBuilder: (context, index) => Container(
           decoration: BoxDecoration(
-            color: Colors.white38,
+            color: palette.surface,
             borderRadius: BorderRadius.circular(screenWidth * 0.04),
           ),
         ),
@@ -851,7 +862,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
     );
   }
 
-  Widget _buildEmptyState() {
+  Widget _buildEmptyState(AppPalette palette) {
     return Center(
       child: SingleChildScrollView(
         physics: const BouncingScrollPhysics(),
@@ -863,44 +874,44 @@ class _FavoriteState extends ConsumerState<Favorite> {
               width: 84,
               height: 84,
               decoration: BoxDecoration(
-                color: const Color(0xFF141724),
+                color: palette.surface,
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: const Color(0xFF00E5A0).withValues(alpha: 0.25),
+                  color: palette.accent.withValues(alpha: 0.28),
                   width: 1.5,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFF00E5A0).withValues(alpha: 0.08),
+                    color: palette.accent.withValues(alpha: 0.08),
                     blurRadius: 20,
                     spreadRadius: 2,
                   ),
                 ],
               ),
-              child: const Center(
+              child: Center(
                 child: Icon(
                   Amicons.iconly_heart,
-                  color: Color(0xFF00E5A0),
+                  color: palette.accent,
                   size: 38,
                 ),
               ),
             ),
             const SizedBox(height: 20),
-            const Text(
+            Text(
               'Your Watchlist is Empty',
               style: TextStyle(
-                color: Colors.white,
+                color: palette.textPrimary,
                 fontSize: 19,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.3,
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
+            Text(
               'Explore movies and tap the heart icon to save titles you want to watch later.',
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: Colors.white54,
+                color: palette.textSecondary,
                 fontSize: 13.5,
                 height: 1.45,
               ),
@@ -917,8 +928,8 @@ class _FavoriteState extends ConsumerState<Favorite> {
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF00E5A0),
-                foregroundColor: const Color(0xFF0A0D14),
+                backgroundColor: palette.accent,
+                foregroundColor: palette.accentForeground,
                 elevation: 0,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 22,
@@ -935,7 +946,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
     );
   }
 
-  Widget _buildNotFoundState() {
+  Widget _buildNotFoundState(AppPalette palette) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -945,23 +956,24 @@ class _FavoriteState extends ConsumerState<Favorite> {
             Container(
               width: 68,
               height: 68,
-              decoration: const BoxDecoration(
-                color: Color(0xFF141724),
+              decoration: BoxDecoration(
+                color: palette.surface,
                 shape: BoxShape.circle,
+                border: Border.all(color: palette.border),
               ),
-              child: const Center(
+              child: Center(
                 child: Icon(
                   Icons.search_off_rounded,
-                  color: Colors.white38,
+                  color: palette.textMuted,
                   size: 32,
                 ),
               ),
             ),
             const SizedBox(height: 16),
-            const Text(
+            Text(
               'No matching movies',
               style: TextStyle(
-                color: Colors.white,
+                color: palette.textPrimary,
                 fontSize: 16.5,
                 fontWeight: FontWeight.w700,
               ),
@@ -970,7 +982,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
             Text(
               'We couldn\'t find any saved movie matching "${_searchController.text.trim()}"',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white54, fontSize: 12.5),
+              style: TextStyle(color: palette.textSecondary, fontSize: 12.5),
             ),
             const SizedBox(height: 14),
             TextButton(
@@ -979,7 +991,7 @@ class _FavoriteState extends ConsumerState<Favorite> {
                 setState(() {});
               },
               style: TextButton.styleFrom(
-                foregroundColor: const Color(0xFF00E5A0),
+                foregroundColor: palette.accent,
               ),
               child: const Text(
                 'Clear search',

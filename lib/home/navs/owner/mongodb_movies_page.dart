@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/telegram_stream_service.dart';
 import 'package:mrdb/widgets/movie_collection_sheets.dart';
 
@@ -13,14 +14,15 @@ class MongoDbMoviesPage extends StatefulWidget {
 }
 
 class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
-  static const Color _kBgColor = Color(0xFF000000);
-  static const Color _kCardBg = Color(0xFF14161F);
-  static const Color _kInputBg = Color(0xFF1B1F2C);
-  static const Color _kCardBorder = Color(0xFF24283A);
-  static const Color _kAccent = Color(0xFF00E5A0);
-  static const Color _kDanger = Color(0xFFFF5A6E);
-  static const Color _kTextPrimary = Color(0xFFF5F7FA);
-  static const Color _kTextSecondary = Color(0xFF8E97AB);
+  AppPalette get _p => AppPalette.of(context);
+  Color get _kBgColor => _p.bg;
+  Color get _kCardBg => _p.surface;
+  Color get _kInputBg => _p.surfaceElevated;
+  Color get _kCardBorder => _p.border;
+  Color get _kAccent => _p.accent;
+  Color get _kDanger => _p.danger;
+  Color get _kTextPrimary => _p.textPrimary;
+  Color get _kTextSecondary => _p.textSecondary;
 
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
@@ -145,18 +147,18 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
       builder: (ctx) => AlertDialog(
         backgroundColor: _kCardBg,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text(
+        title: Text(
           'Delete Movie from MongoDB?',
           style: TextStyle(color: _kTextPrimary, fontSize: 16.5),
         ),
         content: Text(
           'Remove "$title" (${item.streamCode}) from MongoDB?\n\nUsers will no longer see it in the feed.',
-          style: const TextStyle(color: _kTextSecondary, fontSize: 13),
+          style: TextStyle(color: _kTextSecondary, fontSize: 13),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel', style: TextStyle(color: _kTextSecondary)),
+            child: Text('Cancel', style: TextStyle(color: _kTextSecondary)),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -205,10 +207,10 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
       builder: (ctx) => AlertDialog(
         backgroundColor: _kCardBg,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
+        title: Row(
           children: [
             Icon(Icons.warning_amber_rounded, color: _kDanger, size: 22),
-            SizedBox(width: 8),
+            const SizedBox(width: 8),
             Expanded(
               child: Text(
                 'Clear Entire MongoDB?',
@@ -219,12 +221,12 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
         ),
         content: Text(
           'This will permanently delete ALL${_totalCount != null ? ' $_totalCount' : ''} saved movies and cached thumbnails from MongoDB.\n\nThis action cannot be undone.',
-          style: const TextStyle(color: _kTextSecondary, fontSize: 13, height: 1.4),
+          style: TextStyle(color: _kTextSecondary, fontSize: 13, height: 1.4),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel', style: TextStyle(color: _kTextSecondary)),
+            child: Text('Cancel', style: TextStyle(color: _kTextSecondary)),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -299,10 +301,10 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
       appBar: AppBar(
         backgroundColor: _kBgColor,
         elevation: 0,
-        iconTheme: const IconThemeData(color: _kTextPrimary),
+        iconTheme: IconThemeData(color: _kTextPrimary),
         title: Row(
           children: [
-            const Text(
+            Text(
               'MongoDB Movies',
               style: TextStyle(
                 color: _kTextPrimary,
@@ -320,7 +322,7 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
               ),
               child: Text(
                 countText,
-                style: const TextStyle(
+                style: TextStyle(
                   color: _kAccent,
                   fontSize: 11.5,
                   fontWeight: FontWeight.bold,
@@ -344,7 +346,7 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                 ),
               ),
               icon: _clearingDb
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(
@@ -371,16 +373,16 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                   child: TextField(
                     controller: _searchController,
                     onChanged: _onSearchChanged,
-                    style: const TextStyle(color: _kTextPrimary, fontSize: 13.5),
+                    style: TextStyle(color: _kTextPrimary, fontSize: 13.5),
                     decoration: InputDecoration(
                       hintText: 'Search MongoDB title, filename, code...',
                       hintStyle:
-                          const TextStyle(color: _kTextSecondary, fontSize: 13),
-                      prefixIcon: const Icon(Icons.search_rounded,
+                          TextStyle(color: _kTextSecondary, fontSize: 13),
+                      prefixIcon: Icon(Icons.search_rounded,
                           color: _kTextSecondary, size: 20),
                       suffixIcon: _searchController.text.isNotEmpty
                           ? IconButton(
-                              icon: const Icon(Icons.close_rounded,
+                              icon: Icon(Icons.close_rounded,
                                   color: _kTextSecondary, size: 18),
                               onPressed: () {
                                 _searchController.clear();
@@ -393,15 +395,15 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                       contentPadding: const EdgeInsets.symmetric(vertical: 10),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: _kCardBorder),
+                        borderSide: BorderSide(color: _kCardBorder),
                       ),
                       enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: _kCardBorder),
+                        borderSide: BorderSide(color: _kCardBorder),
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: _kAccent),
+                        borderSide: BorderSide(color: _kAccent),
                       ),
                     ),
                   ),
@@ -414,17 +416,17 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                     backgroundColor: _kCardBg,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
-                      side: const BorderSide(color: _kCardBorder),
+                      side: BorderSide(color: _kCardBorder),
                     ),
                   ),
-                  icon: const Icon(Icons.refresh_rounded, color: _kAccent),
+                  icon: Icon(Icons.refresh_rounded, color: _kAccent),
                 ),
               ],
             ),
           ),
           Expanded(
             child: _loading
-                ? const Center(
+                ? Center(
                     child: CircularProgressIndicator(color: _kAccent),
                   )
                 : _errorMessage != null && _movies.isEmpty
@@ -434,19 +436,19 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.cloud_off_rounded,
+                              Icon(Icons.cloud_off_rounded,
                                   color: _kTextSecondary, size: 42),
                               const SizedBox(height: 10),
                               Text(
                                 _errorMessage!,
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(color: _kTextSecondary),
+                                style: TextStyle(color: _kTextSecondary),
                               ),
                               const SizedBox(height: 14),
                               ElevatedButton(
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: _kAccent,
-                                  foregroundColor: Colors.black,
+                                  foregroundColor: _p.accentForeground,
                                 ),
                                 onPressed: () => _loadMovies(reset: true),
                                 child: const Text('Retry'),
@@ -456,7 +458,7 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                         ),
                       )
                     : _movies.isEmpty
-                        ? const Center(
+                        ? Center(
                             child: Text(
                               'No movies saved in MongoDB.',
                               style: TextStyle(
@@ -479,8 +481,8 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                                   const SizedBox(height: 10),
                               itemBuilder: (context, index) {
                                 if (index >= _movies.length) {
-                                  return const Padding(
-                                    padding: EdgeInsets.symmetric(vertical: 16),
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 16),
                                     child: Center(
                                       child: CircularProgressIndicator(
                                         color: _kAccent,
@@ -534,13 +536,13 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                     ? Image.network(
                         thumbUrl,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const Icon(
+                        errorBuilder: (_, _, _) => Icon(
                           Icons.movie_rounded,
                           color: _kTextSecondary,
                           size: 24,
                         ),
                       )
-                    : const Icon(
+                    : Icon(
                         Icons.movie_rounded,
                         color: _kTextSecondary,
                         size: 24,
@@ -556,7 +558,7 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                     title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: _kTextPrimary,
                       fontSize: 13.8,
                       fontWeight: FontWeight.w700,
@@ -568,7 +570,7 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                       item.fileName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: _kTextSecondary,
                         fontSize: 11,
                       ),
@@ -589,9 +591,9 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                           _kAccent,
                         ),
                       if (item.tmdbId != null)
-                        _badge('TMDB ${item.tmdbId}', Colors.lightBlueAccent),
+                        _badge('TMDB ${item.tmdbId}', _p.telegramBlue),
                       if (item.hiddenForUsers)
-                        _badge('Hidden', Colors.amber),
+                        _badge('Hidden', _p.warning),
                     ],
                   ),
                 ],
@@ -608,7 +610,7 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                 ),
               ),
               icon: isDeleting
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(
@@ -616,7 +618,7 @@ class _MongoDbMoviesPageState extends State<MongoDbMoviesPage> {
                         color: _kDanger,
                       ),
                     )
-                  : const Icon(
+                  : Icon(
                       Icons.delete_outline_rounded,
                       color: _kDanger,
                       size: 20,

@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/app_update_service.dart';
 
 /// Shared visibility & expansion state for [AppUpdateCapsule].
@@ -69,9 +70,7 @@ class AppUpdateCapsule extends StatefulWidget {
 
 class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
     with TickerProviderStateMixin, WidgetsBindingObserver {
-  static const Color _kSurface = Color(0xFF141824);
-  static const Color _kSurfaceDeep = Color(0xFF0E111B);
-  static const Color _kAccent = Color(0xFF00E5A0);
+  static const Color _kAccent = Color(0xFFF5B800);
   static const Color _kWarn = Color(0xFFFFB74D);
   static const Color _kError = Color(0xFFFF6B6B);
 
@@ -394,6 +393,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
     AppUpdatePhase phase,
     Color accent,
   ) {
+    final palette = AppPalette.of(context);
     final isBusy = state.isDownloadingOrVerifying;
     final canDismiss = !info.forceUpdate && !isBusy;
 
@@ -514,7 +514,9 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   offset: const Offset(0, 2),
                 ),
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.65),
+                  color: Colors.black.withValues(
+                    alpha: palette.isLight ? 0.14 : 0.65,
+                  ),
                   blurRadius: 20,
                   offset: const Offset(0, 6),
                 ),
@@ -524,7 +526,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
               borderRadius: BorderRadius.circular(27),
               child: Stack(
                 children: [
-                  // Base dark capsule background
+                  // Base adaptive capsule background
                   Positioned.fill(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
@@ -532,8 +534,8 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
                           colors: [
-                            const Color(0xFF1A1F30).withValues(alpha: 0.97),
-                            _kSurface.withValues(alpha: 0.97),
+                            palette.surfaceElevated.withValues(alpha: 0.98),
+                            palette.surface.withValues(alpha: 0.98),
                           ],
                         ),
                       ),
@@ -591,8 +593,8 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                                 title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
+                                style: TextStyle(
+                                  color: palette.textPrimary,
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w800,
                                   height: 1.15,
@@ -603,7 +605,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.58),
+                                  color: palette.textSecondary,
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w500,
                                   height: 1.2,
@@ -617,7 +619,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                           Container(
                             padding: const EdgeInsets.all(6),
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.08),
+                              color: palette.surfaceElevated,
                               shape: BoxShape.circle,
                             ),
                             child: Icon(
@@ -641,8 +643,8 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                               ),
                               child: Text(
                                 actionLabel,
-                                style: const TextStyle(
-                                  color: Color(0xFF090C12),
+                                style: TextStyle(
+                                  color: palette.accentForeground,
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w800,
                                   letterSpacing: 0.1,
@@ -658,11 +660,11 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                               HapticFeedback.lightImpact();
                               _controller.dismiss();
                             },
-                            child: const Padding(
-                              padding: EdgeInsets.all(4),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
                               child: Icon(
                                 Icons.close_rounded,
-                                color: Colors.white38,
+                                color: palette.textMuted,
                                 size: 15,
                               ),
                             ),
@@ -748,6 +750,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
     AppUpdatePhase phase,
     Color accent,
   ) {
+    final palette = AppPalette.of(context);
     final knownBytes =
         state.totalBytes > 0 ? state.totalBytes : (info.fileSizeBytes ?? 0);
 
@@ -809,7 +812,9 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
               offset: const Offset(0, 6),
             ),
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.78),
+              color: Colors.black.withValues(
+                alpha: palette.isLight ? 0.18 : 0.78,
+              ),
               blurRadius: 32,
               offset: const Offset(0, 14),
             ),
@@ -819,14 +824,14 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
           borderRadius: BorderRadius.circular(25),
           child: Stack(
             children: [
-              // Base dark obsidian surface
-              const Positioned.fill(
+              // Base adaptive surface
+              Positioned.fill(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [Color(0xFF181D2D), Color(0xFF0E111B)],
+                      colors: [palette.surfaceElevated, palette.surface],
                     ),
                   ),
                 ),
@@ -900,7 +905,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                           ),
                           child: Container(
                             decoration: BoxDecoration(
-                              color: const Color(0xFF121724),
+                              color: palette.surface,
                               borderRadius: BorderRadius.circular(13),
                             ),
                             child: Icon(icon, color: accent, size: 22),
@@ -915,8 +920,8 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                                 title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
+                                style: TextStyle(
+                                  color: palette.textPrimary,
                                   fontSize: 17,
                                   fontWeight: FontWeight.w800,
                                   letterSpacing: -0.25,
@@ -957,14 +962,13 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                                         vertical: 2.5,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: Colors.white
-                                            .withValues(alpha: 0.07),
+                                        color: palette.surface,
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: Text(
                                         AppUpdateState.formatBytes(knownBytes),
-                                        style: const TextStyle(
-                                          color: Colors.white70,
+                                        style: TextStyle(
+                                          color: palette.textSecondary,
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -1009,15 +1013,15 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                             child: Container(
                               padding: const EdgeInsets.all(7),
                               decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.06),
+                                color: palette.surface,
                                 shape: BoxShape.circle,
                                 border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.09),
+                                  color: palette.border,
                                 ),
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.keyboard_arrow_down_rounded,
-                                color: Colors.white70,
+                                color: palette.textSecondary,
                                 size: 19,
                               ),
                             ),
@@ -1058,6 +1062,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
     Color accent,
     Color secondaryGrad,
   ) {
+    final palette = AppPalette.of(context);
     switch (phase) {
       case AppUpdatePhase.downloading:
       case AppUpdatePhase.verifying:
@@ -1069,9 +1074,9 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
         return Container(
           padding: const EdgeInsets.all(13),
           decoration: BoxDecoration(
-            color: _kSurfaceDeep.withValues(alpha: 0.85),
+            color: palette.surface,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+            border: Border.all(color: palette.border),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1081,7 +1086,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   height: 8,
                   width: double.infinity,
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.08),
+                    color: palette.surfaceElevated,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: FractionallySizedBox(
@@ -1109,7 +1114,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   child: LinearProgressIndicator(
                     value: null,
                     minHeight: 8,
-                    backgroundColor: Colors.white10,
+                    backgroundColor: palette.surfaceElevated,
                     valueColor: AlwaysStoppedAnimation<Color>(accent),
                   ),
                 ),
@@ -1143,8 +1148,8 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                           ? '${state.formattedProgress}  •  ${state.formattedSpeed}'
                           : state.formattedProgress,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white70,
+                      style: TextStyle(
+                        color: palette.textSecondary,
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                       ),
@@ -1168,7 +1173,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
           child: Text(
             'Turn on "Allow from this source" in Settings, then return here — MRDb installs automatically.',
             style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.9),
+              color: palette.textPrimary,
               fontSize: 12.8,
               height: 1.42,
               fontWeight: FontWeight.w500,
@@ -1196,7 +1201,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                       ? 'Tap "Install" on the Android popup to finish updating.'
                       : 'Update is ready! Tap Install Now to apply it.',
                   style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.92),
+                    color: palette.textPrimary,
                     fontSize: 12.8,
                     height: 1.38,
                     fontWeight: FontWeight.w600,
@@ -1226,7 +1231,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   state.errorMessage ??
                       'Could not complete the update. Please try again.',
                   style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.9),
+                    color: palette.textPrimary,
                     fontSize: 12.8,
                     height: 1.4,
                     fontWeight: FontWeight.w500,
@@ -1244,9 +1249,9 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
           width: double.infinity,
           padding: const EdgeInsets.all(13),
           decoration: BoxDecoration(
-            color: _kSurfaceDeep.withValues(alpha: 0.85),
+            color: palette.surface,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+            border: Border.all(color: palette.border),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1270,7 +1275,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   Text(
                     "What's New",
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.65),
+                      color: palette.textSecondary,
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.3,
@@ -1285,7 +1290,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   child: Text(
                     info.releaseNotes,
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.9),
+                      color: palette.textPrimary,
                       fontSize: 13,
                       height: 1.48,
                     ),
@@ -1303,6 +1308,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
     AppUpdatePhase phase,
     Color accent,
   ) {
+    final palette = AppPalette.of(context);
     switch (phase) {
       case AppUpdatePhase.downloading:
       case AppUpdatePhase.verifying:
@@ -1314,11 +1320,11 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   HapticFeedback.lightImpact();
                   _service.cancelDownload();
                 },
-                style: _secondaryButtonStyle(),
-                child: const Text(
+                style: _secondaryButtonStyle(palette),
+                child: Text(
                   'Cancel',
                   style: TextStyle(
-                    color: Colors.white70,
+                    color: palette.textSecondary,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -1338,7 +1344,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                     'Keep in Pill',
                     style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                   ),
-                  style: _primaryButtonStyle(bg: accent),
+                  style: _primaryButtonStyle(palette, bg: accent),
                 ),
               ),
             ],
@@ -1358,11 +1364,11 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                         HapticFeedback.selectionClick();
                         _controller.collapse();
                       },
-                      style: _secondaryButtonStyle(),
-                      child: const Text(
+                      style: _secondaryButtonStyle(palette),
+                      child: Text(
                         'Later',
                         style: TextStyle(
-                          color: Colors.white70,
+                          color: palette.textSecondary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1385,7 +1391,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                         fontSize: 13.5,
                       ),
                     ),
-                    style: _primaryButtonStyle(bg: _kWarn),
+                    style: _primaryButtonStyle(palette, bg: _kWarn),
                   ),
                 ),
               ],
@@ -1401,10 +1407,10 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-              child: const Text(
+              child: Text(
                 'Already enabled? Continue',
                 style: TextStyle(
-                  color: Colors.white60,
+                  color: palette.textSecondary,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1424,11 +1430,11 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                     HapticFeedback.selectionClick();
                     _controller.dismiss();
                   },
-                  style: _secondaryButtonStyle(),
-                  child: const Text(
+                  style: _secondaryButtonStyle(palette),
+                  child: Text(
                     'Later',
                     style: TextStyle(
-                      color: Colors.white70,
+                      color: palette.textSecondary,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -1448,7 +1454,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   'Install Now',
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                 ),
-                style: _primaryButtonStyle(bg: accent),
+                style: _primaryButtonStyle(palette, bg: accent),
               ),
             ),
           ],
@@ -1464,14 +1470,14 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   child: OutlinedButton.icon(
                     onPressed: () => _onOpenBrowser(info),
                     icon: const Icon(Icons.open_in_browser_rounded, size: 16),
-                    label: const Text(
+                    label: Text(
                       'Browser',
                       style: TextStyle(
-                        color: Colors.white70,
+                        color: palette.textSecondary,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    style: _secondaryButtonStyle(),
+                    style: _secondaryButtonStyle(palette),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1490,7 +1496,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                         fontSize: 13.5,
                       ),
                     ),
-                    style: _primaryButtonStyle(bg: _kAccent),
+                    style: _primaryButtonStyle(palette, bg: palette.accent),
                   ),
                 ),
               ],
@@ -1507,10 +1513,10 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                   ),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                child: const Text(
+                child: Text(
                   'Dismiss',
                   style: TextStyle(
-                    color: Colors.white54,
+                    color: palette.textMuted,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1535,11 +1541,11 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                         HapticFeedback.selectionClick();
                         _controller.collapse();
                       },
-                      style: _secondaryButtonStyle(),
-                      child: const Text(
+                      style: _secondaryButtonStyle(palette),
+                      child: Text(
                         'Later',
                         style: TextStyle(
-                          color: Colors.white70,
+                          color: palette.textSecondary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1562,7 +1568,7 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                         fontSize: 13.5,
                       ),
                     ),
-                    style: _primaryButtonStyle(bg: accent),
+                    style: _primaryButtonStyle(palette, bg: accent),
                   ),
                 ),
               ],
@@ -1581,8 +1587,8 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
                 ),
                 child: Text(
                   'Skip v${info.latestVersion}',
-                  style: const TextStyle(
-                    color: Colors.white38,
+                  style: TextStyle(
+                    color: palette.textMuted,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1594,13 +1600,14 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
     }
   }
 
-  ButtonStyle _primaryButtonStyle({Color bg = _kAccent}) {
+  ButtonStyle _primaryButtonStyle(AppPalette palette, {Color? bg}) {
+    final fill = bg ?? palette.accent;
     return ElevatedButton.styleFrom(
-      backgroundColor: bg,
-      foregroundColor: const Color(0xFF0A0D14),
+      backgroundColor: fill,
+      foregroundColor: palette.accentForeground,
       elevation: 0,
       shadowColor: Colors.transparent,
-      disabledBackgroundColor: bg.withValues(alpha: 0.4),
+      disabledBackgroundColor: fill.withValues(alpha: 0.4),
       padding: const EdgeInsets.symmetric(vertical: 13),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(15),
@@ -1608,10 +1615,10 @@ class _AppUpdateCapsuleState extends State<AppUpdateCapsule>
     );
   }
 
-  ButtonStyle _secondaryButtonStyle() {
+  ButtonStyle _secondaryButtonStyle(AppPalette palette) {
     return OutlinedButton.styleFrom(
-      backgroundColor: Colors.white.withValues(alpha: 0.04),
-      side: BorderSide(color: Colors.white.withValues(alpha: 0.13)),
+      backgroundColor: palette.surfaceElevated,
+      side: BorderSide(color: palette.border),
       padding: const EdgeInsets.symmetric(vertical: 13),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(15),

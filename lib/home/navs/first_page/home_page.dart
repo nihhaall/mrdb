@@ -9,10 +9,10 @@ import 'package:fluttertoast/fluttertoast.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mrdb/home/navs/first_page/preview_page.dart';
 import 'package:mrdb/home/navs/first_page/random_movie_page.dart';
-import 'package:mrdb/home/navs/owner/telegram_videos_page.dart';
 import 'package:mrdb/constens/keys.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mrdb/home/bottom_nav.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/network_service.dart';
 import 'package:mrdb/widgets/network_status_widgets.dart';
 import 'package:provider/provider.dart' as p;
@@ -20,7 +20,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shimmer/shimmer.dart';
 import '../../../main.dart';
 import '../../../provider/favorites_provider.dart';
-import '../../../splash.dart';
+
+int pageNum = DateTime.now().second;
 
 class HomePage extends ConsumerStatefulWidget {
   final String? lang;
@@ -808,10 +809,15 @@ class _HomePageState extends ConsumerState<HomePage>
     });
     _syncCarouselAutoPlay();
 
+    final isUpcomingSearch = _releaseCategory == HomeReleaseCategory.upcoming;
     final url = Uri.parse(
-      'https://api.themoviedb.org/3/search/movie'
-      '?api_key=${AppConstants.apiKey}'
-      '&query=${Uri.encodeComponent(trimmedQuery)}',
+      isUpcomingSearch
+          ? 'https://api.themoviedb.org/3/search/movie'
+              '?api_key=${AppConstants.apiKey}'
+              '&query=${Uri.encodeComponent(trimmedQuery)}'
+          : 'https://api.themoviedb.org/3/search/multi'
+              '?api_key=${AppConstants.apiKey}'
+              '&query=${Uri.encodeComponent(trimmedQuery)}',
     );
 
     try {
@@ -824,6 +830,13 @@ class _HomePageState extends ConsumerState<HomePage>
       if (!mounted) return;
       List<dynamic> results =
           (data is Map ? data['results'] : null) as List<dynamic>? ?? [];
+      if (!isUpcomingSearch) {
+        results = results.where((item) {
+          if (item is! Map) return false;
+          final mt = item['media_type']?.toString().toLowerCase() ?? 'movie';
+          return mt == 'movie' || mt == 'tv';
+        }).toList();
+      }
       if (_releaseCategory == HomeReleaseCategory.upcoming) {
         final now = DateTime.now();
         final todayStart = DateTime(now.year, now.month, now.day);
@@ -994,6 +1007,9 @@ class _HomePageState extends ConsumerState<HomePage>
       }
     });
 
+    final palette = AppPalette.of(context);
+    final isUpcomingCat = _releaseCategory == HomeReleaseCategory.upcoming;
+
     return PopScope(
       canPop: tap,
       onPopInvokedWithResult: (didPop, result) async {
@@ -1038,99 +1054,16 @@ class _HomePageState extends ConsumerState<HomePage>
         });
       },
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: palette.bg,
         floatingActionButton: null,
         appBar: AppBar(
-          backgroundColor: Colors.black,
+          backgroundColor: palette.bg,
           elevation: 0,
           scrolledUnderElevation: 0,
-          centerTitle: false,
+          automaticallyImplyLeading: false,
+          toolbarHeight: 58,
           titleSpacing: wt * 0.04,
-          title: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: _releaseCategory == HomeReleaseCategory.upcoming
-                        ? [const Color(0xFFFF9F1C), const Color(0xFFFF6B6B)]
-                        : [const Color(0xFF00E676), const Color(0xFF00B0FF)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(7),
-                  boxShadow: [
-                    BoxShadow(
-                      color: (_releaseCategory == HomeReleaseCategory.upcoming
-                              ? const Color(0xFFFF9F1C)
-                              : const Color(0xFF00E676))
-                          .withValues(alpha: 0.35),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: const Text(
-                  'M',
-                  style: TextStyle(
-                    color: Colors.black,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              RichText(
-                text: TextSpan(
-                  children: [
-                    const TextSpan(
-                      text: 'MR',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    TextSpan(
-                      text: 'Db',
-                      style: TextStyle(
-                        color: _releaseCategory == HomeReleaseCategory.upcoming
-                            ? const Color(0xFFFF9F1C)
-                            : const Color(0xFF00E676),
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            IconButton(
-              tooltip: 'Stream',
-              icon: const Icon(
-                Icons.play_circle_outline_rounded,
-                color: Color(0xFFF5C451),
-                size: 25,
-              ),
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const TelegramVideosPage(),
-                  ),
-                );
-              },
-            ),
-            const SizedBox(width: 4),
-          ],
+          title: _buildHomeAppBar(palette, isUpcomingCat),
         ),
         body: Stack(
                 children: [
@@ -1138,8 +1071,8 @@ class _HomePageState extends ConsumerState<HomePage>
                     onNotification: _handleScrollNotification,
                     child: RefreshIndicator(
                       onRefresh: _onRefresh,
-                      color: Colors.green,
-                      backgroundColor: Colors.grey.shade900,
+                      color: palette.accent,
+                      backgroundColor: palette.surface,
                       child: CustomScrollView(
                         controller: _scrollController,
                         physics: const AlwaysScrollableScrollPhysics(),
@@ -1208,9 +1141,9 @@ class _HomePageState extends ConsumerState<HomePage>
                                           gridDelegate:
                                               SliverGridDelegateWithFixedCrossAxisCount(
                                                 crossAxisCount: 2,
-                                                mainAxisSpacing: wt * 0.04,
-                                                crossAxisSpacing: wt * 0.035,
-                                                mainAxisExtent: wt * 0.78,
+                                                mainAxisSpacing: wt * 0.036,
+                                                crossAxisSpacing: wt * 0.034,
+                                                mainAxisExtent: wt * 0.80,
                                               ),
                                           delegate: SliverChildBuilderDelegate((
                                             context,
@@ -1246,7 +1179,8 @@ class _HomePageState extends ConsumerState<HomePage>
                                                       backdropPath:
                                                           movie['backdrop_path'],
                                                       releaseDate:
-                                                          movie['release_date'],
+                                                          movie['release_date'] ??
+                                                          movie['first_air_date'],
                                                       rating:
                                                           (movie['vote_average'] ??
                                                                   0)
@@ -1291,11 +1225,122 @@ class _HomePageState extends ConsumerState<HomePage>
     );
   }
 
+  // ── Simple Friendly Brand AppBar ───────────────────────────────────────────
+  Widget _buildHomeAppBar(AppPalette palette, bool isUpcomingCat) {
+    final activeAccent = isUpcomingCat ? palette.upcomingAccent : palette.accent;
+    final activeInk = isUpcomingCat ? palette.upcomingAccent : palette.accentInk;
+
+    return Padding(
+      padding: EdgeInsets.only(right: wt * 0.04),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                _scrollToTop(animate: true);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: activeAccent,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.local_movies_rounded,
+                        color: Colors.black,
+                        size: 18,
+                      ),
+                    ),
+                    const SizedBox(width: 9),
+                    Flexible(
+                      child: RichText(
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        text: TextSpan(
+                          children: [
+                            TextSpan(
+                              text: 'MR',
+                              style: TextStyle(
+                                color: palette.textPrimary,
+                                fontSize: 21,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                            TextSpan(
+                              text: 'Db',
+                              style: TextStyle(
+                                color: activeInk,
+                                fontSize: 21,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Tooltip(
+            message: 'Surprise Me',
+            child: Material(
+              color: palette.surfaceElevated,
+              borderRadius: BorderRadius.circular(20),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: _pickSurpriseMovie,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7.5,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        color: palette.accentInk,
+                        size: 15,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Surprise',
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ── Modern Floating Scroll-To-Top Button ───────────────────────────────────
   Widget _buildScrollToTopButton() {
+    final palette = AppPalette.of(context);
     final bool isUpcoming = _releaseCategory == HomeReleaseCategory.upcoming;
     final Color themeAccent =
-        isUpcoming ? const Color(0xFFFF9F1C) : const Color(0xFF00E5A0);
+        isUpcoming ? palette.upcomingAccent : palette.accent;
 
     return ValueListenableBuilder<bool>(
       valueListenable: _showScrollToTop,
@@ -1325,15 +1370,17 @@ class _HomePageState extends ConsumerState<HomePage>
                       width: 46,
                       height: 46,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF151926).withValues(alpha: 0.94),
+                        color: palette.navBg.withValues(alpha: 0.96),
                         shape: BoxShape.circle,
                         border: Border.all(
-                          color: themeAccent.withValues(alpha: 0.4),
+                          color: themeAccent.withValues(alpha: 0.45),
                           width: 1.2,
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.55),
+                            color: Colors.black.withValues(
+                              alpha: palette.isLight ? 0.14 : 0.55,
+                            ),
                             blurRadius: 12,
                             offset: const Offset(0, 4),
                           ),
@@ -1359,441 +1406,298 @@ class _HomePageState extends ConsumerState<HomePage>
     );
   }
 
-  // ── Surprise Me Button (Stacked Card Style) ────────────────────────────────
-  Widget _buildSurpriseMeButton() {
-    return Tooltip(
-      message: 'Surprise Me with a top movie',
-      child: GestureDetector(
-        onTap: _pickSurpriseMovie,
-        child: SizedBox(
-          height: 48,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              // Under-layer: tilted/offset stacked card backdrop
-              Positioned(
-                left: 2,
-                top: 2,
-                right: -2,
-                bottom: -2,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFF9F1C).withValues(alpha: 0.22),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: const Color(0xFFFF9F1C).withValues(alpha: 0.38),
-                      width: 1,
-                    ),
-                  ),
-                ),
-              ),
-              // Front primary button
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      Color(0xFF1E2332),
-                      Color(0xFF121520),
-                    ],
-                  ),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: const Color(0xFFFF9F1C).withValues(alpha: 0.55),
-                    width: 1.2,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.4),
-                      blurRadius: 8,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: const Center(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.style_rounded,
-                        color: Color(0xFFFF9F1C),
-                        size: 15,
-                      ),
-                      SizedBox(width: 5),
-                      Text(
-                        'Surprise Me',
-                        style: TextStyle(
-                          color: Color(0xFFFF9F1C),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.2,
+  // ── Search Bar ─────────────────────────────────────────────────────────────
+  Widget _buildSearchBar() {
+    final palette = AppPalette.of(context);
+    final bool isUpcoming = _releaseCategory == HomeReleaseCategory.upcoming;
+    final Color themeAccent =
+        isUpcoming ? palette.upcomingAccent : palette.accent;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(wt * 0.04, 2, wt * 0.04, 10),
+      child: Container(
+        decoration: BoxDecoration(
+          color: palette.surfaceElevated,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(
+            color: _isSearching
+                ? themeAccent.withValues(alpha: 0.75)
+                : palette.border,
+            width: 1,
+          ),
+        ),
+        child: TextFormField(
+          controller: _searchController,
+          focusNode: _searchFocusNode,
+          textInputAction: TextInputAction.search,
+          onFieldSubmitted: _searchMovies,
+          onChanged: (_) => setState(() {}),
+          cursorColor: themeAccent,
+          cursorHeight: ht * 0.022,
+          style: TextStyle(
+            color: palette.textPrimary,
+            fontWeight: FontWeight.w600,
+            fontSize: 14,
+          ),
+          decoration: InputDecoration(
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 11.5,
+            ),
+            hintText: isUpcoming ? 'Search upcoming...' : 'Search movies...',
+            hintStyle: TextStyle(
+              color: palette.textMuted,
+              fontWeight: FontWeight.w500,
+              fontSize: 14,
+            ),
+            prefixIcon: Icon(
+              Icons.search_rounded,
+              color: _isSearching
+                  ? (isUpcoming ? palette.upcomingAccent : palette.accentInk)
+                  : palette.textMuted,
+              size: 20,
+            ),
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: 42,
+              minHeight: 40,
+            ),
+            suffixIcon: _searchController.text.isNotEmpty
+                ? Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        GestureDetector(
+                          onTap: () {
+                            HapticFeedback.lightImpact();
+                            _searchController.clear();
+                            setState(() {});
+                            _onRefresh();
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(5),
+                            decoration: BoxDecoration(
+                              color: palette.surface,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.close_rounded,
+                              color: palette.textSecondary,
+                              size: 14,
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: () {
+                            HapticFeedback.mediumImpact();
+                            _searchMovies(_searchController.text);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(
+                              color: themeAccent,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.arrow_forward_rounded,
+                              color: isUpcoming
+                                  ? Colors.black
+                                  : palette.accentForeground,
+                              size: 15,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : null,
           ),
         ),
       ),
     );
   }
 
-  // ── Search Bar ─────────────────────────────────────────────────────────────
-  Widget _buildSearchBar() {
-    final bool isUpcoming = _releaseCategory == HomeReleaseCategory.upcoming;
-    final Color themeAccent =
-        isUpcoming ? const Color(0xFFFF9F1C) : const Color(0xFF00E676);
+  // ── Friendly Section Header + Quick Filter Strip ──────────────────────────
+  Widget _buildSectionHeader() {
+    final palette = AppPalette.of(context);
+    final isUpcoming = _releaseCategory == HomeReleaseCategory.upcoming;
+    final currentLang = _languages.firstWhere(
+      (l) => l['code'] == _selectedLangCode,
+      orElse: () => _languages.first,
+    );
+    final quickGenres = _genres.take(6).toList();
+    final hasAnyFilter =
+        _selectedLangCode != null || _selectedGenreIds.isNotEmpty;
 
     return Padding(
-      padding:
-          EdgeInsets.fromLTRB(wt * 0.04, wt * 0.015, wt * 0.04, wt * 0.02),
-      child: Row(
+      padding: const EdgeInsets.only(top: 2, bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                color: const Color(0xFF141824),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: _isSearching
-                      ? themeAccent.withValues(alpha: 0.6)
-                      : Colors.white.withValues(alpha: 0.08),
-                  width: 1.2,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.4),
-                    blurRadius: 14,
-                    offset: const Offset(0, 4),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: wt * 0.04),
+            child: Row(
+              children: [
+                Container(
+                  width: 4,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: isUpcoming ? palette.upcomingAccent : palette.accent,
+                    borderRadius: BorderRadius.circular(2),
                   ),
-                  if (_isSearching)
-                    BoxShadow(
-                      color: themeAccent.withValues(alpha: 0.12),
-                      blurRadius: 12,
-                      spreadRadius: 1,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _isSearching
+                        ? 'Search Results'
+                        : (isUpcoming ? 'Coming Soon' : 'Discover Movies'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.textPrimary,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (!_isSearching) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: EdgeInsets.symmetric(horizontal: wt * 0.04),
+                children: [
+                  _buildFilterPill(
+                    palette: palette,
+                    selected: _selectedLangCode != null,
+                    leading: Text(
+                      currentLang['flag'] as String? ?? '🌐',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    label: _selectedLangCode != null
+                        ? (currentLang['name'] as String)
+                        : 'Language',
+                    trailingIcon: Icons.keyboard_arrow_down_rounded,
+                    onTap: _showLanguageBottomSheet,
+                  ),
+                  const SizedBox(width: 8),
+                  _buildFilterPill(
+                    palette: palette,
+                    selected: _selectedGenreIds.isNotEmpty,
+                    leading: Icon(
+                      Icons.tune_rounded,
+                      size: 14,
+                      color: _selectedGenreIds.isNotEmpty
+                          ? palette.accentForeground
+                          : palette.textSecondary,
+                    ),
+                    label: _selectedGenreIds.isEmpty
+                        ? 'All Genres'
+                        : 'Genres (${_selectedGenreIds.length})',
+                    onTap: _showGenreBottomSheet,
+                  ),
+                  const SizedBox(width: 8),
+                  for (final genre in quickGenres) ...[
+                    _buildFilterPill(
+                      palette: palette,
+                      selected: _selectedGenreIds.contains(genre['id']),
+                      label: genre['name'] as String,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _toggleGenre(genre['id'] as int);
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  if (hasAnyFilter)
+                    _buildFilterPill(
+                      palette: palette,
+                      selected: false,
+                      leading: Icon(
+                        Icons.close_rounded,
+                        size: 14,
+                        color: palette.danger,
+                      ),
+                      label: 'Reset',
+                      labelColor: palette.danger,
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        setState(() {
+                          _selectedGenreIds.clear();
+                          _movies.clear();
+                        });
+                        if (_selectedLangCode != null) {
+                          _onLanguageChange(null);
+                        } else {
+                          _fetchMovies(isInitialLoad: true);
+                        }
+                      },
                     ),
                 ],
               ),
-              child: TextFormField(
-                controller: _searchController,
-                focusNode: _searchFocusNode,
-                textInputAction: TextInputAction.search,
-                onFieldSubmitted: _searchMovies,
-                onChanged: (val) {
-                  setState(() {});
-                },
-                cursorColor: themeAccent,
-                cursorHeight: ht * 0.024,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 14.5,
-                ),
-                decoration: InputDecoration(
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 13,
-                  ),
-                  hintText: isUpcoming
-                      ? 'Search upcoming releases...'
-                      : 'Search movies, genres, cast...',
-                  hintStyle: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.35),
-                    fontWeight: FontWeight.normal,
-                    fontSize: 14,
-                  ),
-                  prefixIcon: Container(
-                    margin: const EdgeInsets.only(
-                      left: 10,
-                      right: 10,
-                      top: 7,
-                      bottom: 7,
-                    ),
-                    padding: const EdgeInsets.all(7),
-                    decoration: BoxDecoration(
-                      color: _isSearching
-                          ? themeAccent.withValues(alpha: 0.18)
-                          : Colors.white.withValues(alpha: 0.05),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(
-                      Icons.search_rounded,
-                      color: _isSearching ? themeAccent : Colors.white70,
-                      size: 19,
-                    ),
-                  ),
-                  prefixIconConstraints: const BoxConstraints(
-                    minWidth: 44,
-                    minHeight: 44,
-                  ),
-                  suffixIcon: _searchController.text.isNotEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              GestureDetector(
-                                onTap: () {
-                                  HapticFeedback.lightImpact();
-                                  _searchController.clear();
-                                  setState(() {});
-                                  _onRefresh();
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.all(5),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.1),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(
-                                    Icons.close_rounded,
-                                    color: Colors.white70,
-                                    size: 14,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              GestureDetector(
-                                onTap: () {
-                                  HapticFeedback.mediumImpact();
-                                  _searchMovies(_searchController.text);
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      colors: isUpcoming
-                                          ? [
-                                              const Color(0xFFFF9F1C),
-                                              const Color(0xFFFF6B6B),
-                                            ]
-                                          : [
-                                              const Color(0xFF00E676),
-                                              const Color(0xFF00B0FF),
-                                            ],
-                                    ),
-                                    borderRadius: BorderRadius.circular(10),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: themeAccent.withValues(alpha: 0.3),
-                                        blurRadius: 6,
-                                        offset: const Offset(0, 2),
-                                      ),
-                                    ],
-                                  ),
-                                  child: const Icon(
-                                    Icons.arrow_forward_rounded,
-                                    color: Colors.black,
-                                    size: 16,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        )
-                      : null,
-                ),
-              ),
             ),
-          ),
-          if (!_isSearching && _movies.isNotEmpty) ...[
-            const SizedBox(width: 8),
-            _buildSurpriseMeButton(),
           ],
         ],
       ),
     );
   }
 
-  // ── Section header with compact Language & Genre badges ───────────────────
-  Widget _buildSectionHeader() {
-    final currentLang = _languages.firstWhere(
-      (l) => l['code'] == _selectedLangCode,
-      orElse: () => _languages.first,
-    );
-
-    String genreLabel;
-    if (_selectedGenreIds.isEmpty) {
-      genreLabel = 'Genre';
-    } else if (_selectedGenreIds.length == 1) {
-      final matched = _genres.firstWhere(
-        (g) => g['id'] == _selectedGenreIds.first,
-        orElse: () => _genres.first,
-      );
-      genreLabel = matched['name'] as String;
-    } else {
-      genreLabel = '${_selectedGenreIds.length} Genres';
-    }
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        wt * 0.035,
-        wt * 0.02,
-        wt * 0.035,
-        wt * 0.025,
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 3.5,
-            height: 18,
-            decoration: BoxDecoration(
-              color: _releaseCategory == HomeReleaseCategory.upcoming
-                  ? const Color(0xFFFF9F1C)
-                  : Colors.green,
-              borderRadius: BorderRadius.circular(2),
-            ),
+  Widget _buildFilterPill({
+    required AppPalette palette,
+    required bool selected,
+    required String label,
+    required VoidCallback onTap,
+    Widget? leading,
+    IconData? trailingIcon,
+    Color? labelColor,
+  }) {
+    final fg = selected
+        ? palette.accentForeground
+        : (labelColor ?? palette.textPrimary);
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? palette.accent : palette.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: selected ? palette.accent : palette.border,
           ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              _isSearching
-                  ? 'Search Results'
-                  : (_releaseCategory == HomeReleaseCategory.upcoming
-                      ? 'Upcoming'
-                      : 'Discover'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (leading != null) ...[
+              leading,
+              const SizedBox(width: 5),
+            ],
+            Text(
+              label,
               style: TextStyle(
-                color: Colors.white,
-                fontSize: wt * 0.043,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.2,
+                color: fg,
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
               ),
             ),
-          ),
-          if (!_isSearching) ...[
-            const Spacer(),
-            // Genre Filter Badge
-            InkWell(
-              borderRadius: BorderRadius.circular(16),
-              onTap: _showGenreBottomSheet,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 7,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: _selectedGenreIds.isNotEmpty
-                      ? Colors.green.withValues(alpha: 0.15)
-                      : const Color(0xFF191D26),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: _selectedGenreIds.isNotEmpty
-                        ? Colors.green
-                        : Colors.white.withValues(alpha: 0.1),
-                    width: 1,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _selectedGenreIds.isNotEmpty
-                          ? Icons.check_circle_outline_rounded
-                          : Icons.movie_filter_rounded,
-                      color: _selectedGenreIds.isNotEmpty
-                          ? Colors.green
-                          : Colors.white70,
-                      size: 13,
-                    ),
-                    const SizedBox(width: 4),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 54),
-                      child: Text(
-                        genreLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: _selectedGenreIds.isNotEmpty
-                              ? Colors.green
-                              : Colors.white,
-                          fontSize: wt * 0.026,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      color: _selectedGenreIds.isNotEmpty
-                          ? Colors.green
-                          : Colors.white54,
-                      size: 14,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: 5),
-            // Language Filter Badge
-            InkWell(
-              borderRadius: BorderRadius.circular(16),
-              onTap: _showLanguageBottomSheet,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 7,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: _selectedLangCode != null
-                      ? Colors.green.withValues(alpha: 0.15)
-                      : const Color(0xFF191D26),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: _selectedLangCode != null
-                        ? Colors.green
-                        : Colors.white.withValues(alpha: 0.1),
-                    width: 1,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      currentLang['flag'] as String? ?? '🌐',
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                    const SizedBox(width: 4),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 46),
-                      child: Text(
-                        currentLang['name'] as String,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: _selectedLangCode != null
-                              ? Colors.green
-                              : Colors.white,
-                          fontSize: wt * 0.026,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      color: _selectedLangCode != null
-                          ? Colors.green
-                          : Colors.white54,
-                      size: 14,
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            if (trailingIcon != null) ...[
+              const SizedBox(width: 2),
+              Icon(trailingIcon, size: 15, color: fg),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -1957,6 +1861,10 @@ class _HomePageState extends ConsumerState<HomePage>
               );
             }
 
+            final palette = AppPalette.of(sheetCtx);
+            final gold = palette.isLight
+                ? const Color(0xFFD97706)
+                : const Color(0xFFF5C451);
             return Center(
               child: Material(
                 color: Colors.transparent,
@@ -1968,9 +1876,9 @@ class _HomePageState extends ConsumerState<HomePage>
                   ),
                   padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0E1118),
+                    color: palette.surface,
                     borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: const Color(0xFF232838)),
+                    border: Border.all(color: palette.border),
                   ),
                   child: SingleChildScrollView(
                     child: Column(
@@ -1985,23 +1893,22 @@ class _HomePageState extends ConsumerState<HomePage>
                                 vertical: 4,
                               ),
                               decoration: BoxDecoration(
-                                color: const Color(0xFFF5C451)
-                                    .withValues(alpha: 0.14),
+                                color: gold.withValues(alpha: 0.14),
                                 borderRadius: BorderRadius.circular(20),
                               ),
-                              child: const Row(
+                              child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
                                     Icons.auto_awesome_rounded,
-                                    color: Color(0xFFF5C451),
+                                    color: gold,
                                     size: 13,
                                   ),
-                                  SizedBox(width: 5),
+                                  const SizedBox(width: 5),
                                   Text(
                                     'SURPRISE PICK',
                                     style: TextStyle(
-                                      color: Color(0xFFF5C451),
+                                      color: gold,
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w800,
                                       letterSpacing: 0.5,
@@ -2033,10 +1940,10 @@ class _HomePageState extends ConsumerState<HomePage>
                                     tempMinRating = 0.0;
                                   });
                                 },
-                                child: const Text(
+                                child: Text(
                                   'Reset',
                                   style: TextStyle(
-                                    color: Colors.white54,
+                                    color: palette.textSecondary,
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -2046,9 +1953,9 @@ class _HomePageState extends ConsumerState<HomePage>
                             IconButton(
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(),
-                              icon: const Icon(
+                              icon: Icon(
                                 Icons.close_rounded,
-                                color: Colors.white54,
+                                color: palette.textSecondary,
                                 size: 20,
                               ),
                               onPressed: () => Navigator.pop(ctx),
@@ -2056,18 +1963,21 @@ class _HomePageState extends ConsumerState<HomePage>
                           ],
                         ),
                         const SizedBox(height: 10),
-                        const Text(
+                        Text(
                           'Pick Your Mood',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: palette.textPrimary,
                             fontSize: 19,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
                         const SizedBox(height: 3),
-                        const Text(
+                        Text(
                           'Tap a quick mood, customize filters, or skip straight to a pick.',
-                          style: TextStyle(color: Colors.white54, fontSize: 12),
+                          style: TextStyle(
+                            color: palette.textSecondary,
+                            fontSize: 12,
+                          ),
                         ),
                         const SizedBox(height: 14),
                         SizedBox(
@@ -2103,21 +2013,21 @@ class _HomePageState extends ConsumerState<HomePage>
                                       ),
                                       decoration: BoxDecoration(
                                         color: activeMood == preset.$1
-                                            ? const Color(0xFFF5C451)
-                                            : const Color(0xFF161A24),
+                                            ? palette.accent
+                                            : palette.surfaceElevated,
                                         borderRadius: BorderRadius.circular(18),
                                         border: Border.all(
                                           color: activeMood == preset.$1
-                                              ? const Color(0xFFF5C451)
-                                              : const Color(0xFF232838),
+                                              ? palette.accent
+                                              : palette.border,
                                         ),
                                       ),
                                       child: Text(
                                         preset.$1,
                                         style: TextStyle(
                                           color: activeMood == preset.$1
-                                              ? Colors.black
-                                              : Colors.white70,
+                                              ? palette.accentForeground
+                                              : palette.textSecondary,
                                           fontSize: 12,
                                           fontWeight: FontWeight.w700,
                                         ),
@@ -2129,10 +2039,10 @@ class _HomePageState extends ConsumerState<HomePage>
                           ),
                         ),
                         const SizedBox(height: 16),
-                      const Text(
+                      Text(
                         'Language',
                         style: TextStyle(
-                          color: Colors.white70,
+                          color: palette.textSecondary,
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
                         ),
@@ -2161,14 +2071,11 @@ class _HomePageState extends ConsumerState<HomePage>
                                 ),
                                 decoration: BoxDecoration(
                                   color: selected
-                                      ? const Color(0xFFF5C451)
-                                          .withValues(alpha: 0.16)
-                                      : const Color(0xFF161A24),
+                                      ? gold.withValues(alpha: 0.16)
+                                      : palette.surfaceElevated,
                                   borderRadius: BorderRadius.circular(14),
                                   border: Border.all(
-                                    color: selected
-                                        ? const Color(0xFFF5C451)
-                                        : const Color(0xFF232838),
+                                    color: selected ? gold : palette.border,
                                   ),
                                 ),
                                 child: Row(
@@ -2180,8 +2087,8 @@ class _HomePageState extends ConsumerState<HomePage>
                                       lang['name'] as String,
                                       style: TextStyle(
                                         color: selected
-                                            ? const Color(0xFFF5C451)
-                                            : Colors.white70,
+                                            ? gold
+                                            : palette.textSecondary,
                                         fontSize: 12,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -2202,12 +2109,10 @@ class _HomePageState extends ConsumerState<HomePage>
                                   ? null
                                   : () => launchRoulette(skipFilters: true),
                               style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.white,
+                                foregroundColor: palette.textPrimary,
                                 elevation: 0,
                                 shadowColor: Colors.transparent,
-                                side: const BorderSide(
-                                  color: Color(0xFF262C3D),
-                                ),
+                                side: BorderSide(color: palette.border),
                                 padding:
                                     const EdgeInsets.symmetric(vertical: 13),
                                 shape: RoundedRectangleBorder(
@@ -2229,12 +2134,14 @@ class _HomePageState extends ConsumerState<HomePage>
                             child: ElevatedButton.icon(
                               onPressed: isSpinning ? null : launchRoulette,
                               icon: isSpinning
-                                  ? const SizedBox(
+                                  ? SizedBox(
                                       width: 16,
                                       height: 16,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2,
-                                        color: Colors.black,
+                                        color: palette.isLight
+                                            ? Colors.white
+                                            : Colors.black,
                                       ),
                                     )
                                   : const Icon(Icons.casino_rounded, size: 18),
@@ -2246,8 +2153,10 @@ class _HomePageState extends ConsumerState<HomePage>
                                 ),
                               ),
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFFF5C451),
-                                foregroundColor: Colors.black,
+                                backgroundColor: gold,
+                                foregroundColor: palette.isLight
+                                    ? Colors.white
+                                    : Colors.black,
                                 elevation: 0,
                                 shadowColor: Colors.transparent,
                                 padding:
@@ -2273,6 +2182,7 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   Widget _buildTrendingHeroCarousel() {
+    final palette = AppPalette.of(context);
     final heroMovies = _carouselMovies
         .where((m) =>
             m is Map &&
@@ -2329,6 +2239,12 @@ class _HomePageState extends ConsumerState<HomePage>
                           milliseconds: 320,
                         ),
                         pageBuilder: (context, animation, secondaryAnimation) {
+                          final isSeries =
+                              movie['media_type']?.toString().toLowerCase() ==
+                                  'tv' ||
+                              (movie['first_air_date'] != null &&
+                                  movie['release_date'] == null &&
+                                  movie['name'] != null);
                           return MoviePreview(
                             movieId: movieId,
                             initialMovie: movie,
@@ -2338,6 +2254,7 @@ class _HomePageState extends ConsumerState<HomePage>
                             subtitle: subtitle,
                             backdropHeroTag: heroTag,
                             titleHeroTag: titleHeroTag,
+                            isSeries: isSeries,
                           );
                         },
                         transitionsBuilder:
@@ -2357,12 +2274,14 @@ class _HomePageState extends ConsumerState<HomePage>
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(18),
                       border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.08),
+                        color: palette.border,
                         width: 1,
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.4),
+                          color: Colors.black.withValues(
+                            alpha: palette.isLight ? 0.14 : 0.4,
+                          ),
                           blurRadius: 10,
                           offset: const Offset(0, 4),
                         ),
@@ -2419,16 +2338,15 @@ class _HomePageState extends ConsumerState<HomePage>
                                 fit: BoxFit.cover,
                                 placeholder: (context, url) =>
                                     Shimmer.fromColors(
-                                  baseColor: const Color(0xFF161922),
-                                  highlightColor: const Color(0xFF222634),
-                                  child:
-                                      Container(color: const Color(0xFF161922)),
+                                  baseColor: palette.shimmerBase,
+                                  highlightColor: palette.shimmerHighlight,
+                                  child: Container(color: palette.surface),
                                 ),
                                 errorWidget: (context, url, error) => Container(
-                                  color: const Color(0xFF161922),
-                                  child: const Icon(
+                                  color: palette.surface,
+                                  child: Icon(
                                     Icons.movie_rounded,
-                                    color: Colors.white24,
+                                    color: palette.textMuted,
                                     size: 40,
                                   ),
                                 ),
@@ -2467,26 +2385,20 @@ class _HomePageState extends ConsumerState<HomePage>
                                         children: [
                                           Container(
                                             padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
+                                              horizontal: 7,
+                                              vertical: 2.5,
                                             ),
                                             decoration: BoxDecoration(
-                                              color: const Color(0xFF00E5A0)
-                                                  .withValues(alpha: 0.2),
+                                              color: palette.accent,
                                               borderRadius:
-                                                  BorderRadius.circular(5),
-                                              border: Border.all(
-                                                color: const Color(0xFF00E5A0)
-                                                    .withValues(alpha: 0.4),
-                                                width: 0.8,
-                                              ),
+                                                  BorderRadius.circular(6),
                                             ),
-                                            child: const Text(
+                                            child: Text(
                                               'TOP RATED',
                                               style: TextStyle(
-                                                color: Color(0xFF00E5A0),
+                                                color: palette.accentForeground,
                                                 fontSize: 9.5,
-                                                fontWeight: FontWeight.w800,
+                                                fontWeight: FontWeight.w900,
                                                 letterSpacing: 0.4,
                                               ),
                                             ),
@@ -2498,7 +2410,7 @@ class _HomePageState extends ConsumerState<HomePage>
                                               children: [
                                                 const Icon(
                                                   Icons.star_rounded,
-                                                  color: Colors.amber,
+                                                  color: Color(0xFFF5B800),
                                                   size: 14,
                                                 ),
                                                 const SizedBox(width: 2),
@@ -2540,7 +2452,7 @@ class _HomePageState extends ConsumerState<HomePage>
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             color: Colors.white
-                                                .withValues(alpha: 0.7),
+                                                .withValues(alpha: 0.72),
                                             fontSize: 11.5,
                                           ),
                                         ),
@@ -2549,23 +2461,40 @@ class _HomePageState extends ConsumerState<HomePage>
                                 ),
                                 const SizedBox(width: 10),
                                 Container(
-                                  padding: const EdgeInsets.all(9),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                    vertical: 7,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFF00E5A0),
-                                    shape: BoxShape.circle,
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(20),
                                     boxShadow: [
                                       BoxShadow(
-                                        color: const Color(0xFF00E5A0)
-                                            .withValues(alpha: 0.4),
+                                        color: Colors.black
+                                            .withValues(alpha: 0.35),
                                         blurRadius: 8,
                                         offset: const Offset(0, 2),
                                       ),
                                     ],
                                   ),
-                                  child: const Icon(
-                                    Icons.play_arrow_rounded,
-                                    color: Colors.black,
-                                    size: 20,
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.play_arrow_rounded,
+                                        color: Colors.black,
+                                        size: 16,
+                                      ),
+                                      SizedBox(width: 3),
+                                      Text(
+                                        'Watch',
+                                        style: TextStyle(
+                                          color: Colors.black,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ],
@@ -2592,8 +2521,8 @@ class _HomePageState extends ConsumerState<HomePage>
                 height: 4,
                 decoration: BoxDecoration(
                   color: _currentHeroPage == idx
-                      ? const Color(0xFF00E5A0)
-                      : Colors.white.withValues(alpha: 0.2),
+                      ? palette.accent
+                      : palette.textMuted.withValues(alpha: 0.35),
                   borderRadius: BorderRadius.circular(3),
                 ),
               ),
@@ -2607,10 +2536,11 @@ class _HomePageState extends ConsumerState<HomePage>
   // ── Bottom Sheet Genre Multi-Picker ───────────────────────────────────────
   void _showGenreBottomSheet() {
     HapticFeedback.lightImpact();
+    final palette = AppPalette.of(context);
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF14171F),
-      barrierColor: Colors.black.withValues(alpha: 0.65),
+      backgroundColor: palette.surface,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -2632,7 +2562,7 @@ class _HomePageState extends ConsumerState<HomePage>
                         width: 36,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: Colors.white24,
+                          color: palette.border,
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
@@ -2640,16 +2570,16 @@ class _HomePageState extends ConsumerState<HomePage>
                     SizedBox(height: wt * 0.04),
                     Row(
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.movie_filter_rounded,
-                          color: Colors.green,
+                          color: palette.accentInk,
                           size: 20,
                         ),
                         SizedBox(width: wt * 0.02),
                         Text(
                           'Select Genres',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: palette.textPrimary,
                             fontSize: wt * 0.044,
                             fontWeight: FontWeight.bold,
                           ),
@@ -2662,13 +2592,13 @@ class _HomePageState extends ConsumerState<HomePage>
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.green.withValues(alpha: 0.2),
+                              color: palette.accent,
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text(
                               '${_selectedGenreIds.length}',
-                              style: const TextStyle(
-                                color: Colors.green,
+                              style: TextStyle(
+                                color: palette.accentForeground,
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -2688,10 +2618,10 @@ class _HomePageState extends ConsumerState<HomePage>
                                 _clearGenres();
                               });
                             },
-                            child: const Text(
+                            child: Text(
                               'Reset',
                               style: TextStyle(
-                                color: Colors.redAccent,
+                                color: palette.danger,
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -2726,14 +2656,14 @@ class _HomePageState extends ConsumerState<HomePage>
                                 ),
                                 decoration: BoxDecoration(
                                   color: isSelected
-                                      ? Colors.green.withValues(alpha: 0.16)
-                                      : const Color(0xFF191D26),
+                                      ? palette.accent
+                                      : palette.surfaceElevated,
                                   borderRadius:
                                       BorderRadius.circular(wt * 0.035),
                                   border: Border.all(
                                     color: isSelected
-                                        ? Colors.green
-                                        : Colors.white.withValues(alpha: 0.08),
+                                        ? palette.accent
+                                        : palette.border,
                                     width: 1.2,
                                   ),
                                 ),
@@ -2744,16 +2674,16 @@ class _HomePageState extends ConsumerState<HomePage>
                                       genre['icon'] as IconData,
                                       size: wt * 0.036,
                                       color: isSelected
-                                          ? Colors.green
-                                          : Colors.white60,
+                                          ? palette.accentForeground
+                                          : palette.textSecondary,
                                     ),
                                     SizedBox(width: wt * 0.015),
                                     Text(
                                       genre['name'] as String,
                                       style: TextStyle(
                                         color: isSelected
-                                            ? Colors.green
-                                            : Colors.white70,
+                                            ? palette.accentForeground
+                                            : palette.textSecondary,
                                         fontWeight: isSelected
                                             ? FontWeight.bold
                                             : FontWeight.w500,
@@ -2773,8 +2703,8 @@ class _HomePageState extends ConsumerState<HomePage>
                       width: double.infinity,
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.green,
-                          foregroundColor: Colors.black,
+                          backgroundColor: palette.accent,
+                          foregroundColor: palette.accentForeground,
                           padding: EdgeInsets.symmetric(vertical: wt * 0.032),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(wt * 0.035),
@@ -2807,10 +2737,11 @@ class _HomePageState extends ConsumerState<HomePage>
   // ── Bottom Sheet Language Picker ──────────────────────────────────────────
   void _showLanguageBottomSheet() {
     HapticFeedback.lightImpact();
+    final palette = AppPalette.of(context);
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF14171F),
-      barrierColor: Colors.black.withValues(alpha: 0.65),
+      backgroundColor: palette.surface,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -2830,7 +2761,7 @@ class _HomePageState extends ConsumerState<HomePage>
                     width: 36,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: Colors.white24,
+                      color: palette.border,
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -2838,16 +2769,16 @@ class _HomePageState extends ConsumerState<HomePage>
                 SizedBox(height: wt * 0.04),
                 Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.translate_rounded,
-                      color: Colors.green,
+                      color: palette.accentInk,
                       size: 20,
                     ),
                     SizedBox(width: wt * 0.02),
                     Text(
                       'Select Language',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: palette.textPrimary,
                         fontSize: wt * 0.044,
                         fontWeight: FontWeight.bold,
                       ),
@@ -2875,13 +2806,11 @@ class _HomePageState extends ConsumerState<HomePage>
                         ),
                         decoration: BoxDecoration(
                           color: isSelected
-                              ? Colors.green.withValues(alpha: 0.16)
-                              : const Color(0xFF191D26),
+                              ? palette.accent
+                              : palette.surfaceElevated,
                           borderRadius: BorderRadius.circular(wt * 0.04),
                           border: Border.all(
-                            color: isSelected
-                                ? Colors.green
-                                : Colors.white.withValues(alpha: 0.08),
+                            color: isSelected ? palette.accent : palette.border,
                             width: 1.2,
                           ),
                         ),
@@ -2897,8 +2826,8 @@ class _HomePageState extends ConsumerState<HomePage>
                               lang['name'] as String,
                               style: TextStyle(
                                 color: isSelected
-                                    ? Colors.green
-                                    : Colors.white70,
+                                    ? palette.accentForeground
+                                    : palette.textSecondary,
                                 fontWeight: isSelected
                                     ? FontWeight.bold
                                     : FontWeight.w500,
@@ -2921,6 +2850,7 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   Widget _buildEmptyState() {
+    final palette = AppPalette.of(context);
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -2929,19 +2859,19 @@ class _HomePageState extends ConsumerState<HomePage>
           Icon(
             Amicons.iconly_video,
             size: wt * 0.2,
-            color: Colors.grey.shade600,
+            color: palette.textMuted,
           ),
           SizedBox(height: ht * 0.02),
           Text(
             _releaseCategory == HomeReleaseCategory.upcoming
                 ? 'No upcoming movies found'
                 : 'No movies found',
-            style: TextStyle(color: Colors.grey.shade500, fontSize: wt * 0.045),
+            style: TextStyle(color: palette.textSecondary, fontSize: wt * 0.045),
           ),
           SizedBox(height: ht * 0.01),
           Text(
             'Try changing the language or searching for a title',
-            style: TextStyle(color: Colors.grey.shade600, fontSize: wt * 0.032),
+            style: TextStyle(color: palette.textMuted, fontSize: wt * 0.032),
           ),
           SizedBox(height: ht * 0.05),
         ],
@@ -2950,6 +2880,7 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   Widget _buildHeroCarouselShimmer() {
+    final palette = AppPalette.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(
         wt * 0.04,
@@ -2958,13 +2889,13 @@ class _HomePageState extends ConsumerState<HomePage>
         wt * 0.03,
       ),
       child: Shimmer.fromColors(
-        baseColor: const Color(0xFF131722),
-        highlightColor: const Color(0xFF232A3B),
+        baseColor: palette.shimmerBase,
+        highlightColor: palette.shimmerHighlight,
         period: const Duration(milliseconds: 1300),
         child: Container(
           height: wt * 0.48,
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: palette.surface,
             borderRadius: BorderRadius.circular(18),
           ),
         ),
@@ -2973,9 +2904,10 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   Widget _buildShimmerLoading() {
+    final palette = AppPalette.of(context);
     return Shimmer.fromColors(
-      baseColor: const Color(0xFF131722),
-      highlightColor: const Color(0xFF232A3B),
+      baseColor: palette.shimmerBase,
+      highlightColor: palette.shimmerHighlight,
       period: const Duration(milliseconds: 1300),
       child: Padding(
         padding: EdgeInsets.symmetric(horizontal: wt * 0.04),
@@ -2985,74 +2917,55 @@ class _HomePageState extends ConsumerState<HomePage>
           itemCount: 6,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
-            mainAxisSpacing: wt * 0.04,
-            crossAxisSpacing: wt * 0.035,
-            mainAxisExtent: wt * 0.78,
+            mainAxisSpacing: wt * 0.036,
+            crossAxisSpacing: wt * 0.034,
+            mainAxisExtent: wt * 0.80,
           ),
           itemBuilder: (context, index) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Poster box matching _MovieCard
-                Expanded(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
+            return Container(
+              decoration: BoxDecoration(
+                color: palette.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: palette.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(15.5),
+                      ),
+                      child: Container(color: palette.surfaceElevated),
                     ),
-                    child: Stack(
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Top-left rating badge placeholder
-                        Positioned(
-                          top: 7,
-                          left: 7,
-                          child: Container(
-                            width: 38,
-                            height: 18,
-                            decoration: BoxDecoration(
-                              color: Colors.black26,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
+                        Container(
+                          height: 13,
+                          width: wt * 0.3,
+                          decoration: BoxDecoration(
+                            color: palette.surfaceElevated,
+                            borderRadius: BorderRadius.circular(4),
                           ),
                         ),
-                        // Top-right favorite button placeholder
-                        Positioned(
-                          top: 6,
-                          right: 6,
-                          child: Container(
-                            width: 30,
-                            height: 30,
-                            decoration: const BoxDecoration(
-                              color: Colors.black26,
-                              shape: BoxShape.circle,
-                            ),
+                        const SizedBox(height: 6),
+                        Container(
+                          height: 10,
+                          width: wt * 0.2,
+                          decoration: BoxDecoration(
+                            color: palette.surfaceElevated,
+                            borderRadius: BorderRadius.circular(4),
                           ),
                         ),
                       ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 7),
-                // Title placeholder
-                Container(
-                  height: 14,
-                  width: wt * 0.34,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-                const SizedBox(height: 5),
-                // Subtitle / Genres placeholder
-                Container(
-                  height: 10,
-                  width: wt * 0.22,
-                  decoration: BoxDecoration(
-                    color: Colors.white70,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ],
+                ],
+              ),
             );
           },
         ),
@@ -3061,11 +2974,12 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   Widget _buildLoadingMoreIndicator() {
+    final palette = AppPalette.of(context);
     return Container(
       padding: EdgeInsets.all(wt * 0.05),
       child: Center(
         child: LoadingAnimationWidget.progressiveDots(
-          color: const Color(0xFF00E5A0),
+          color: palette.accent,
           size: wt * 0.1,
         ),
       ),
@@ -3073,11 +2987,12 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   Widget _buildLoadMoreErrorFooter() {
+    final palette = AppPalette.of(context);
     final bool isOffline = _loadMoreFailureType == NetworkFailureType.noInternet;
     final bool isSlow = _loadMoreFailureType == NetworkFailureType.slowOrTimeout;
     final Color accent = isOffline
-        ? const Color(0xFFFF6B6B)
-        : (isSlow ? const Color(0xFFFF9F1C) : const Color(0xFF00E5A0));
+        ? palette.danger
+        : (isSlow ? palette.upcomingAccent : palette.accent);
 
     return Padding(
       // Leave right clearance so the floating scroll-to-top button never overlaps
@@ -3113,7 +3028,7 @@ class _HomePageState extends ConsumerState<HomePage>
                             : (_loadMoreErrorMessage ??
                                 'Could not load more movies')),
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.9),
+                      color: palette.textPrimary,
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                     ),
@@ -3140,7 +3055,7 @@ class _HomePageState extends ConsumerState<HomePage>
                 ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: accent,
-                  foregroundColor: const Color(0xFF0B0E16),
+                  foregroundColor: palette.accentForeground,
                   elevation: 0,
                   padding: const EdgeInsets.symmetric(vertical: 9),
                   shape: RoundedRectangleBorder(
@@ -3177,7 +3092,8 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   String _getMovieSubtitle(Map<String, dynamic> movie, List<String> genres) {
-    final releaseDate = (movie['release_date'] ?? '').toString();
+    final releaseDate =
+        (movie['release_date'] ?? movie['first_air_date'] ?? '').toString();
     String dateOrYear =
         releaseDate.contains('-') ? releaseDate.split('-').first : releaseDate;
 
@@ -3234,6 +3150,11 @@ class _HomePageState extends ConsumerState<HomePage>
             ...movie,
           }
         : null;
+    final bool isSeries = movie != null &&
+        (movie['media_type']?.toString().toLowerCase() == 'tv' ||
+            (movie['first_air_date'] != null &&
+                movie['release_date'] == null &&
+                movie['name'] != null));
 
     Navigator.push(
       context,
@@ -3251,6 +3172,7 @@ class _HomePageState extends ConsumerState<HomePage>
             subtitle: subtitle,
             heroTag: 'movie_hero_$movieId',
             titleHeroTag: 'movie_title_$movieId',
+            isSeries: isSeries,
           );
         },
         transitionsBuilder: (context, animation, secondaryAnimation, child) {
@@ -3362,11 +3284,13 @@ class _MovieCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final posterPath = movie['poster_path'];
     final title = movie['title'] ?? movie['name'] ?? 'Unknown';
     final voteAverage = (movie['vote_average'] ?? 0).toDouble();
 
-    final releaseDate = (movie['release_date'] ?? '').toString();
+    final releaseDate =
+        (movie['release_date'] ?? movie['first_air_date'] ?? '').toString();
     bool isUpcoming = false;
     String upcomingBadgeText = '';
     if (releaseDate.isNotEmpty) {
@@ -3399,217 +3323,247 @@ class _MovieCard extends StatelessWidget {
         HapticFeedback.lightImpact();
         onTap();
       },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ── 1. Poster Container ──
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  // Poster Hero
-                  Hero(
-                    tag: 'movie_hero_${movie['id']}',
-                    createRectTween: (begin, end) =>
-                        MaterialRectCenterArcTween(begin: begin, end: end),
-                    flightShuttleBuilder: _buildPosterFlightShuttle,
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: posterPath != null
-                          ? CachedNetworkImage(
-                              key: ValueKey(
-                                'home_poster_${movie['id']}_$imageRetryEpoch',
-                              ),
-                              imageUrl:
-                                  'https://image.tmdb.org/t/p/w500$posterPath',
-                              fit: BoxFit.cover,
-                              placeholder: (context, url) => Container(
-                                color: const Color(0xFF1B1F2A),
-                                child: Center(
-                                  child: LoadingAnimationWidget.fallingDot(
-                                    color: Colors.green,
-                                    size: 30,
+      child: Container(
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: palette.border, width: 1),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(
+                alpha: palette.isLight ? 0.06 : 0.28,
+              ),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ── 1. Poster Container ──
+            Expanded(
+              child: ClipRRect(
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(15),
+                ),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Poster Hero
+                    Hero(
+                      tag: 'movie_hero_${movie['id']}',
+                      createRectTween: (begin, end) =>
+                          MaterialRectCenterArcTween(begin: begin, end: end),
+                      flightShuttleBuilder: _buildPosterFlightShuttle,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: posterPath != null
+                            ? CachedNetworkImage(
+                                key: ValueKey(
+                                  'home_poster_${movie['id']}_$imageRetryEpoch',
+                                ),
+                                imageUrl:
+                                    'https://image.tmdb.org/t/p/w500$posterPath',
+                                fit: BoxFit.cover,
+                                placeholder: (context, url) => Container(
+                                  color: palette.surfaceElevated,
+                                  child: Center(
+                                    child: LoadingAnimationWidget.fallingDot(
+                                      color: palette.accent,
+                                      size: 30,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              errorWidget: (context, url, error) =>
-                                  _buildErrorImage(),
-                            )
-                          : _buildErrorImage(),
-                    ),
-                  ),
-
-                  // Rating Badge or Upcoming Badge (Top-Left)
-                  if (isUpcoming && upcomingBadgeText.isNotEmpty)
-                    Positioned(
-                      top: 7,
-                      left: 7,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.75),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color:
-                                const Color(0xFFFF9F1C).withValues(alpha: 0.6),
-                            width: 0.8,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.hourglass_top_rounded,
-                              color: Color(0xFFFF9F1C),
-                              size: 10,
-                            ),
-                            const SizedBox(width: 3),
-                            Text(
-                              upcomingBadgeText,
-                              style: const TextStyle(
-                                color: Color(0xFFFF9F1C),
-                                fontSize: 10,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  else if (voteAverage > 0)
-                    Positioned(
-                      top: 7,
-                      left: 7,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.75),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: Colors.amber.withValues(alpha: 0.4),
-                            width: 0.8,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.star_rounded,
-                              color: Colors.amber,
-                              size: 12,
-                            ),
-                            const SizedBox(width: 2.5),
-                            Text(
-                              voteAverage.toStringAsFixed(1),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
-                        ),
+                                errorWidget: (context, url, error) =>
+                                    _buildErrorImage(palette),
+                              )
+                            : _buildErrorImage(palette),
                       ),
                     ),
 
-                  // Favorite Button (Top-Right)
-                  Positioned(
-                    top: 6,
-                    right: 6,
-                    child: GestureDetector(
-                      onTap: () {
-                        HapticFeedback.lightImpact();
-                        onFavorite();
-                      },
-                      child: Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.5),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Center(
-                          child: isLiking
-                              ? LoadingAnimationWidget.fallingDot(
-                                  color: Colors.red,
-                                  size: 14,
-                                )
-                              : Icon(
-                                  isLiked
-                                      ? Amicons.iconly_heart_fill
-                                      : Amicons.iconly_heart,
-                                  color: isLiked ? Colors.red : Colors.white,
-                                  size: 15,
+                    // Rating Badge or Upcoming Badge (Top-Left)
+                    if (isUpcoming && upcomingBadgeText.isNotEmpty)
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.78),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: palette.upcomingAccent.withValues(
+                                alpha: 0.65,
+                              ),
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.hourglass_top_rounded,
+                                color: palette.upcomingAccent,
+                                size: 10,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                upcomingBadgeText,
+                                style: TextStyle(
+                                  color: palette.upcomingAccent,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
                                 ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else if (voteAverage > 0)
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.78),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: const Color(0xFFF5B800).withValues(
+                                alpha: 0.45,
+                              ),
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.star_rounded,
+                                color: Color(0xFFF5B800),
+                                size: 12,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                voteAverage.toStringAsFixed(1),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                    // Favorite Button (Top-Right)
+                    Positioned(
+                      top: 7,
+                      right: 7,
+                      child: GestureDetector(
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          onFavorite();
+                        },
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.56),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Center(
+                            child: isLiking
+                                ? LoadingAnimationWidget.fallingDot(
+                                    color: Colors.red,
+                                    size: 14,
+                                  )
+                                : Icon(
+                                    isLiked
+                                        ? Amicons.iconly_heart_fill
+                                        : Amicons.iconly_heart,
+                                    color: isLiked ? Colors.red : Colors.white,
+                                    size: 15,
+                                  ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // ── 2. Movie Name & Info Below Poster ──
-          const SizedBox(height: 7),
-          Hero(
-            tag: 'movie_title_${movie['id']}',
-            createRectTween: (begin, end) =>
-                MaterialRectCenterArcTween(begin: begin, end: end),
-            flightShuttleBuilder: _buildTitleFlightShuttle,
-            child: Material(
-              type: MaterialType.transparency,
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.2,
+                  ],
                 ),
               ),
             ),
-          ),
-          if (subtitle.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: isUpcoming ? const Color(0xFFFF9F1C) : Colors.white54,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w500,
+
+            // ── 2. Movie Name & Info Below Poster ──
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Hero(
+                    tag: 'movie_title_${movie['id']}',
+                    createRectTween: (begin, end) =>
+                        MaterialRectCenterArcTween(begin: begin, end: end),
+                    flightShuttleBuilder: _buildTitleFlightShuttle,
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.1,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: isUpcoming
+                            ? palette.upcomingAccent
+                            : palette.textSecondary,
+                        fontSize: 11.2,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
           ],
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildErrorImage() {
+  Widget _buildErrorImage(AppPalette palette) {
     return Container(
-      color: const Color(0xFF1B1F2A),
+      color: palette.surfaceElevated,
       child: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.movie_outlined, color: Colors.grey.shade600, size: 28),
+            Icon(Icons.movie_outlined, color: palette.textMuted, size: 28),
             const SizedBox(height: 4),
             Text(
               'No Poster',
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+              style: TextStyle(color: palette.textMuted, fontSize: 11),
             ),
           ],
         ),

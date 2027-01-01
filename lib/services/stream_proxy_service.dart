@@ -154,8 +154,8 @@ class StreamProxyService {
     return runZoned(
       () => HttpClient()
         ..maxConnectionsPerHost = 6
-        ..connectionTimeout = const Duration(seconds: 12)
-        ..idleTimeout = const Duration(seconds: 20),
+        ..connectionTimeout = const Duration(seconds: 15)
+        ..idleTimeout = const Duration(seconds: 25),
       zoneValues: const {NetworkService.playerStreamZoneKey: true},
     );
   }
@@ -646,7 +646,7 @@ class StreamProxyService {
     for (var attempt = 0; attempt < maxAttempts && !isStale(); attempt++) {
       HttpClientRequest? req;
       try {
-        req = await client.getUrl(uri).timeout(const Duration(seconds: 12));
+        req = await client.getUrl(uri).timeout(const Duration(seconds: 15));
         if (isStale()) {
           req.abort();
           return null;
@@ -666,7 +666,7 @@ class StreamProxyService {
         } else if (sendRangeHeader) {
           req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-');
         }
-        final resp = await req.close().timeout(const Duration(seconds: 18));
+        final resp = await req.close().timeout(const Duration(seconds: 22));
         if (!useProbeClient) {
           _activeUpstreamRequests.remove(req);
         }
@@ -720,7 +720,7 @@ class StreamProxyService {
     var cursor = start;
     HttpClientResponse? currentResp = initialResponse;
     var reconnectCount = 0;
-    const maxMidStreamReconnects = 4;
+    const maxMidStreamReconnects = 8;
 
     bool isStale() => _disposed || (!ignoreEpoch && epoch != _activeEpoch);
 

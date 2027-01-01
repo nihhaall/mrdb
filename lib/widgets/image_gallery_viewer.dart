@@ -97,7 +97,7 @@ class _ImageGalleryPageState extends State<ImageGalleryPage> {
             placeholder: (_, _) => const Center(
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                color: Color(0xFF00E5A0),
+                color: Color(0xFFF5B800),
               ),
             ),
             errorWidget: (_, _, _) => const Icon(

@@ -4,6 +4,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mrdb/constens/keys.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/telegram_stream_service.dart';
 
 class TmdbMovieSelection {
@@ -29,16 +30,19 @@ class TmdbMovieSelection {
         unlink = true;
 }
 
-const Color _kBgColor = Color(0xFF000000);
-const Color _kCardBg = Color(0xFF10131C);
-const Color _kSurfaceLight = Color(0xFF171C2A);
-const Color _kInputBg = Color(0xFF0D1018);
-const Color _kCardBorder = Color(0xFF1E2434);
-const Color _kAccent = Color(0xFF00E5A0);
-const Color _kAccentCyan = Color(0xFF00B0FF);
-const Color _kDanger = Color(0xFFFF6B6B);
-const Color _kTextPrimary = Color(0xFFF5F7FA);
-const Color _kTextSecondary = Color(0xFF8E97AB);
+mixin _SheetPaletteMixin<T extends StatefulWidget> on State<T> {
+  AppPalette get _p => AppPalette.of(context);
+  Color get _kBgColor => _p.bg;
+  Color get _kCardBg => _p.surface;
+  Color get _kSurfaceLight => _p.surfaceElevated;
+  Color get _kInputBg => _p.surfaceElevated;
+  Color get _kCardBorder => _p.border;
+  Color get _kAccent => _p.accent;
+  Color get _kAccentCyan => _p.telegramBlue;
+  Color get _kDanger => _p.danger;
+  Color get _kTextPrimary => _p.textPrimary;
+  Color get _kTextSecondary => _p.textSecondary;
+}
 
 /// Opens an owner-only full-screen TMDB movie search page so a stream file can
 /// be linked to an official TMDB movie entry ("Add to Collection").
@@ -89,7 +93,8 @@ class TmdbMoviePickerPage extends StatefulWidget {
   State<TmdbMoviePickerPage> createState() => _TmdbMoviePickerPageState();
 }
 
-class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
+class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage>
+    with _SheetPaletteMixin {
   static const int _pageSize = 10;
 
   late final TextEditingController _searchController;
@@ -243,8 +248,8 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
         elevation: 0,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
-        iconTheme: const IconThemeData(color: _kTextPrimary),
-        title: const Column(
+        iconTheme: IconThemeData(color: _kTextPrimary),
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
@@ -285,7 +290,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                 ),
                 onPressed: _aiPicking ? null : _runAiPick,
                 icon: _aiPicking
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 13,
                         height: 13,
                         child: CircularProgressIndicator(
@@ -367,7 +372,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                               : 'File: ${widget.fileLabel!.trim()}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: _kTextPrimary,
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
@@ -388,7 +393,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                 ),
                 child: Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.search_rounded,
                       color: _kAccent,
                       size: 20,
@@ -397,7 +402,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                     Expanded(
                       child: TextField(
                         controller: _searchController,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: _kTextPrimary,
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
@@ -407,7 +412,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                         onSubmitted: (v) {
                           if (v.trim().isNotEmpty) _runSearch(v.trim());
                         },
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           hintText: 'Type movie name (e.g. Inception)...',
                           hintStyle: TextStyle(
                             color: _kTextSecondary,
@@ -431,7 +436,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                           _searchController.clear();
                           _onQueryChanged('');
                         },
-                        icon: const Icon(
+                        icon: Icon(
                           Icons.close_rounded,
                           color: _kTextSecondary,
                           size: 18,
@@ -443,7 +448,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
               const SizedBox(height: 12),
               Expanded(
                 child: _loading
-                    ? const Center(
+                    ? Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -451,7 +456,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                               color: _kAccent,
                               strokeWidth: 2.5,
                             ),
-                            SizedBox(height: 12),
+                            const SizedBox(height: 12),
                             Text(
                               'Searching TMDB movies...',
                               style: TextStyle(
@@ -486,14 +491,14 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                                         ? 'No TMDB movies found for "$queryText"'
                                         : 'Search a movie title above and tap it to save to the collection.',
                                     textAlign: TextAlign.center,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       color: _kTextPrimary,
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
                                   const SizedBox(height: 5),
-                                  const Text(
+                                  Text(
                                     'Tip: Short movie names without tags match best.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
@@ -512,8 +517,8 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                                 const SizedBox(height: 9),
                             itemBuilder: (_, idx) {
                               if (idx >= _results.length) {
-                                return const Padding(
-                                  padding: EdgeInsets.symmetric(vertical: 14),
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 14),
                                   child: Center(
                                     child: SizedBox(
                                       width: 22,
@@ -589,7 +594,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                                                     errorWidget: (_, _, _) =>
                                                         Container(
                                                       color: _kSurfaceLight,
-                                                      child: const Icon(
+                                                      child: Icon(
                                                         Icons.movie_rounded,
                                                         color: _kTextSecondary,
                                                         size: 22,
@@ -598,7 +603,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                                                   )
                                                 : Container(
                                                     color: _kSurfaceLight,
-                                                    child: const Icon(
+                                                    child: Icon(
                                                       Icons.movie_rounded,
                                                       color: _kTextSecondary,
                                                       size: 22,
@@ -616,7 +621,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                                                 title,
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
+                                                style: TextStyle(
                                                   color: _kTextPrimary,
                                                   fontSize: 14,
                                                   fontWeight: FontWeight.w700,
@@ -628,7 +633,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                                                   if (year.isNotEmpty) ...[
                                                     Text(
                                                       year,
-                                                      style: const TextStyle(
+                                                      style: TextStyle(
                                                         color: _kTextSecondary,
                                                         fontSize: 11.5,
                                                         fontWeight:
@@ -646,7 +651,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                                                     const SizedBox(width: 3),
                                                     Text(
                                                       rating.toStringAsFixed(1),
-                                                      style: const TextStyle(
+                                                      style: TextStyle(
                                                         color: _kTextSecondary,
                                                         fontSize: 11.5,
                                                         fontWeight:
@@ -663,7 +668,7 @@ class _TmdbMoviePickerPageState extends State<TmdbMoviePickerPage> {
                                                   maxLines: 2,
                                                   overflow:
                                                       TextOverflow.ellipsis,
-                                                  style: const TextStyle(
+                                                  style: TextStyle(
                                                     color: _kTextSecondary,
                                                     fontSize: 11,
                                                     height: 1.25,
@@ -749,7 +754,8 @@ class EditMovieMetadataPage extends StatefulWidget {
   State<EditMovieMetadataPage> createState() => _EditMovieMetadataPageState();
 }
 
-class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
+class _EditMovieMetadataPageState extends State<EditMovieMetadataPage>
+    with _SheetPaletteMixin {
   static const List<String> _qualityPresets = [
     '4K',
     '1080p',
@@ -930,7 +936,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                     : suggestion.matchedTmdb
                         ? 'Matched TMDB: ${suggestion.title}'
                         : 'Cleaned locally from filename',
-            style: const TextStyle(color: _kAccent, fontWeight: FontWeight.w700),
+            style: TextStyle(color: _kAccent, fontWeight: FontWeight.w700),
           ),
         ),
       );
@@ -1082,7 +1088,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
             Expanded(
               child: Text(
                 label,
-                style: const TextStyle(
+                style: TextStyle(
                   color: _kTextSecondary,
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -1104,14 +1110,14 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
             controller: controller,
             keyboardType: keyboardType,
             maxLines: maxLines,
-            style: const TextStyle(
+            style: TextStyle(
               color: _kTextPrimary,
               fontSize: 13.5,
               fontWeight: FontWeight.w600,
             ),
             decoration: InputDecoration(
               hintText: hint,
-              hintStyle: const TextStyle(color: _kTextSecondary, fontSize: 13),
+              hintStyle: TextStyle(color: _kTextSecondary, fontSize: 13),
               border: InputBorder.none,
               isDense: true,
               contentPadding: const EdgeInsets.symmetric(vertical: 11),
@@ -1133,8 +1139,8 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
         elevation: 0,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
-        iconTheme: const IconThemeData(color: _kTextPrimary),
-        title: const Column(
+        iconTheme: IconThemeData(color: _kTextPrimary),
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
@@ -1165,7 +1171,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                       Navigator.pop(context);
                       await widget.onRequestDelete?.call();
                     },
-              icon: const Icon(
+              icon: Icon(
                 Icons.delete_outline_rounded,
                 color: _kDanger,
               ),
@@ -1194,7 +1200,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (_smartCorrecting)
-                      const SizedBox(
+                      SizedBox(
                         width: 12,
                         height: 12,
                         child: CircularProgressIndicator(
@@ -1203,13 +1209,13 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                         ),
                       )
                     else
-                      const Icon(
+                      Icon(
                         Icons.auto_awesome_rounded,
                         color: _kAccent,
                         size: 13.5,
                       ),
                     const SizedBox(width: 5),
-                    const Text(
+                    Text(
                       'AI Correct',
                       style: TextStyle(
                         color: _kAccent,
@@ -1320,7 +1326,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                 horizontal: 13,
                 vertical: 2,
               ),
-              title: const Text(
+              title: Text(
                 'Hide from Users (Owner Only)',
                 style: TextStyle(
                   color: _kTextPrimary,
@@ -1328,7 +1334,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              subtitle: const Text(
+              subtitle: Text(
                 'Only owners can see and stream this file',
                 style: TextStyle(color: _kTextSecondary, fontSize: 11.5),
               ),
@@ -1363,7 +1369,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                             fit: BoxFit.cover,
                             errorWidget: (_, _, _) => Container(
                               color: _kSurfaceLight,
-                              child: const Icon(
+                              child: Icon(
                                 Icons.movie_rounded,
                                 color: _kAccentCyan,
                                 size: 20,
@@ -1395,7 +1401,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                             : 'Movie Collection Link',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: _kTextPrimary,
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,
@@ -1408,7 +1414,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                             : 'Link to a TMDB movie page',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: _kTextSecondary,
                           fontSize: 11.5,
                         ),
@@ -1429,7 +1435,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                         _tmdbYear = null;
                       });
                     },
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.link_off_rounded,
                       color: _kDanger,
                       size: 19,
@@ -1449,7 +1455,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                   ),
                   onPressed: _aiPicking ? null : _runAiPickMovie,
                   icon: _aiPicking
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 13,
                           height: 13,
                           child: CircularProgressIndicator(
@@ -1505,13 +1511,13 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
               children: [
                 Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.audiotrack_rounded,
                       color: _kAccent,
                       size: 18,
                     ),
                     const SizedBox(width: 7),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         'Multi-Audio Tracks',
                         style: TextStyle(
@@ -1525,12 +1531,12 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                       onPressed: _loadingTracks
                           ? null
                           : () => _inspectTracks(refresh: true),
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.refresh_rounded,
                         size: 16,
                         color: _kAccent,
                       ),
-                      label: const Text(
+                      label: Text(
                         'Scan',
                         style: TextStyle(
                           color: _kAccent,
@@ -1541,7 +1547,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                     ),
                   ],
                 ),
-                const Text(
+                Text(
                   'Turn off unwanted audio tracks so they are hidden & skipped for all users.',
                   style: TextStyle(
                     color: _kTextSecondary,
@@ -1550,8 +1556,8 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                 ),
                 const SizedBox(height: 10),
                 if (_loadingTracks)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 14),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
                     child: Center(
                       child: SizedBox(
                         width: 24,
@@ -1567,7 +1573,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                   Text(
                     _tracksError ??
                         'No separate audio tracks detected yet. Tap Scan to inspect.',
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: _kTextSecondary,
                       fontSize: 12,
                     ),
@@ -1635,7 +1641,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
                             tooltip: 'Rename audio track',
                             visualDensity: VisualDensity.compact,
                             onPressed: () => _renameAudioTrack(track),
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.edit_rounded,
                               color: _kTextSecondary,
                               size: 18,
@@ -1687,7 +1693,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
       bottomNavigationBar: SafeArea(
         child: Container(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: _kBgColor,
             border: Border(top: BorderSide(color: _kCardBorder)),
           ),
@@ -1698,7 +1704,7 @@ class _EditMovieMetadataPageState extends State<EditMovieMetadataPage> {
               if (_saveError != null) ...[
                 Text(
                   _saveError!,
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: _kDanger,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -1785,7 +1791,8 @@ class LinkStreamFilesPage extends StatefulWidget {
   State<LinkStreamFilesPage> createState() => _LinkStreamFilesPageState();
 }
 
-class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
+class _LinkStreamFilesPageState extends State<LinkStreamFilesPage>
+    with _SheetPaletteMixin {
   static const int _pageSize = 10;
 
   final TextEditingController _searchController = TextEditingController();
@@ -1961,10 +1968,10 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
           borderRadius: BorderRadius.circular(18),
           side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
         ),
-        title: const Row(
+        title: Row(
           children: [
             Icon(Icons.auto_awesome_rounded, color: _kAccentCyan, size: 18),
-            SizedBox(width: 8),
+            const SizedBox(width: 8),
             Text(
               'AI Pick Matching Files',
               style: TextStyle(
@@ -1985,7 +1992,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                 Text(
                   'Found ${matched.length} file(s) matching ${widget.movieTitle}'
                   '${expectedYear != null ? ' ($expectedYear)' : ''}:',
-                  style: const TextStyle(color: _kTextSecondary, fontSize: 12),
+                  style: TextStyle(color: _kTextSecondary, fontSize: 12),
                 ),
                 const SizedBox(height: 10),
                 for (final f in matched)
@@ -2005,7 +2012,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                             f.title.trim().isNotEmpty ? f.title : f.fileName,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: _kTextPrimary,
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
@@ -2019,7 +2026,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                               if (f.fileSize > 0)
                                 TelegramStreamService.formatBytes(f.fileSize),
                             ].join(' • '),
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: _kAccent,
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
@@ -2036,7 +2043,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dlgCtx, false),
-            child: const Text(
+            child: Text(
               'Cancel',
               style: TextStyle(color: _kTextSecondary),
             ),
@@ -2128,11 +2135,11 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
         elevation: 0,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
-        iconTheme: const IconThemeData(color: _kTextPrimary),
+        iconTheme: IconThemeData(color: _kTextPrimary),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               'Save Files to Movie',
               style: TextStyle(
                 color: _kTextPrimary,
@@ -2144,7 +2151,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
               widget.movieTitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 color: _kAccent,
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
@@ -2169,7 +2176,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
               ),
               onPressed: _aiPicking ? null : _runAiPickStreamFiles,
               icon: _aiPicking
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 13,
                       height: 13,
                       child: CircularProgressIndicator(
@@ -2214,7 +2221,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                                 fit: BoxFit.cover,
                                 errorWidget: (_, _, _) => Container(
                                   color: _kSurfaceLight,
-                                  child: const Icon(
+                                  child: Icon(
                                     Icons.movie_rounded,
                                     color: _kAccent,
                                     size: 18,
@@ -2223,7 +2230,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                               )
                             : Container(
                                 color: _kSurfaceLight,
-                                child: const Icon(
+                                child: Icon(
                                   Icons.movie_rounded,
                                   color: _kAccent,
                                   size: 18,
@@ -2240,7 +2247,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                             widget.movieTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: _kTextPrimary,
                               fontSize: 13.5,
                               fontWeight: FontWeight.w700,
@@ -2251,7 +2258,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                             '${widget.movieYear != null ? '${widget.movieYear!} • ' : ''}Select stream files below to link here',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: _kTextSecondary,
                               fontSize: 11.5,
                             ),
@@ -2272,7 +2279,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                 ),
                 child: Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.search_rounded,
                       color: _kAccent,
                       size: 19,
@@ -2281,12 +2288,12 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                     Expanded(
                       child: TextField(
                         controller: _searchController,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: _kTextPrimary,
                           fontSize: 13.5,
                         ),
                         onChanged: _onSearchChanged,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           hintText: 'Search uploaded bot stream files...',
                           hintStyle: TextStyle(color: _kTextSecondary),
                           border: InputBorder.none,
@@ -2307,7 +2314,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                           _searchController.clear();
                           _fetchFiles('');
                         },
-                        icon: const Icon(
+                        icon: Icon(
                           Icons.close_rounded,
                           color: _kTextSecondary,
                           size: 18,
@@ -2319,7 +2326,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
               const SizedBox(height: 12),
               Expanded(
                 child: _loading
-                    ? const Center(
+                    ? Center(
                         child: CircularProgressIndicator(
                           color: _kAccent,
                           strokeWidth: 2.5,
@@ -2330,7 +2337,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                             child: Text(
                               _error ?? 'No matching stream files found.',
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 color: _kTextSecondary,
                                 fontSize: 13,
                               ),
@@ -2343,8 +2350,8 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                                 const SizedBox(height: 8),
                             itemBuilder: (_, idx) {
                               if (idx >= _files.length) {
-                                return const Padding(
-                                  padding: EdgeInsets.symmetric(vertical: 14),
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 14),
                                   child: Center(
                                     child: SizedBox(
                                       width: 22,
@@ -2425,7 +2432,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                                                     : item.fileName,
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
+                                                style: TextStyle(
                                                   color: _kTextPrimary,
                                                   fontSize: 13.5,
                                                   fontWeight: FontWeight.w700,
@@ -2446,7 +2453,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
                                                 ].join(' • '),
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
+                                                style: TextStyle(
                                                   color: _kTextSecondary,
                                                   fontSize: 11.5,
                                                 ),
@@ -2469,7 +2476,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
       bottomNavigationBar: SafeArea(
         child: Container(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: _kBgColor,
             border: Border(top: BorderSide(color: _kCardBorder)),
           ),
@@ -2480,7 +2487,7 @@ class _LinkStreamFilesPageState extends State<LinkStreamFilesPage> {
               if (_error != null && _files.isNotEmpty) ...[
                 Text(
                   _error!,
-                  style: const TextStyle(color: _kDanger, fontSize: 12),
+                  style: TextStyle(color: _kDanger, fontSize: 12),
                 ),
                 const SizedBox(height: 8),
               ],
@@ -2534,7 +2541,8 @@ class _RenameAudioTrackDialog extends StatefulWidget {
       _RenameAudioTrackDialogState();
 }
 
-class _RenameAudioTrackDialogState extends State<_RenameAudioTrackDialog> {
+class _RenameAudioTrackDialogState extends State<_RenameAudioTrackDialog>
+    with _SheetPaletteMixin {
   late final TextEditingController _ctrl;
 
   @override
@@ -2555,11 +2563,11 @@ class _RenameAudioTrackDialogState extends State<_RenameAudioTrackDialog> {
       backgroundColor: _kCardBg,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: _kCardBorder),
+        side: BorderSide(color: _kCardBorder),
       ),
       title: Text(
         'Rename Track #${widget.trackNumber}',
-        style: const TextStyle(
+        style: TextStyle(
           color: _kTextPrimary,
           fontSize: 16,
           fontWeight: FontWeight.w800,
@@ -2568,30 +2576,30 @@ class _RenameAudioTrackDialogState extends State<_RenameAudioTrackDialog> {
       content: TextField(
         controller: _ctrl,
         autofocus: true,
-        style: const TextStyle(color: _kTextPrimary, fontSize: 14),
+        style: TextStyle(color: _kTextPrimary, fontSize: 14),
         decoration: InputDecoration(
           hintText: 'e.g. Malayalam Dolby 5.1',
-          hintStyle: const TextStyle(color: _kTextSecondary, fontSize: 13),
+          hintStyle: TextStyle(color: _kTextSecondary, fontSize: 13),
           filled: true,
           fillColor: _kSurfaceLight,
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: _kCardBorder),
+            borderSide: BorderSide(color: _kCardBorder),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: _kCardBorder),
+            borderSide: BorderSide(color: _kCardBorder),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: _kAccent),
+            borderSide: BorderSide(color: _kAccent),
           ),
         ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text(
+          child: Text(
             'Cancel',
             style: TextStyle(color: _kTextSecondary),
           ),
@@ -2665,15 +2673,16 @@ _resolveAndConfirmAiTmdbMatch(
   if (!context.mounted) return null;
 
   if (candidates.isEmpty) {
+    final p = AppPalette.of(context);
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(
-        const SnackBar(
+        SnackBar(
           behavior: SnackBarBehavior.floating,
-          backgroundColor: _kCardBg,
+          backgroundColor: p.surface,
           content: Text(
             'No matching TMDB movie found. Search manually instead.',
-            style: TextStyle(color: Colors.amber, fontWeight: FontWeight.w700),
+            style: TextStyle(color: p.warning, fontWeight: FontWeight.w700),
           ),
         ),
       );
@@ -2735,21 +2744,22 @@ _resolveAndConfirmAiTmdbMatch(
         final langMatched = candLang.isNotEmpty &&
             expectedLangs.contains(candLang.toLowerCase());
 
+        final dlgPalette = AppPalette.of(dlgCtx);
         return AlertDialog(
-          backgroundColor: _kCardBg,
+          backgroundColor: dlgPalette.surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+            side: BorderSide(color: dlgPalette.border),
           ),
           title: Row(
             children: [
-              const Icon(Icons.auto_awesome_rounded, color: _kAccentCyan, size: 18),
+              Icon(Icons.auto_awesome_rounded, color: dlgPalette.telegramBlue, size: 18),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
                   'AI Match Found',
                   style: TextStyle(
-                    color: _kTextPrimary,
+                    color: dlgPalette.textPrimary,
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
                   ),
@@ -2765,14 +2775,16 @@ _resolveAndConfirmAiTmdbMatch(
                       : null,
                   icon: Icon(
                     Icons.chevron_left_rounded,
-                    color: currentIdx > 0 ? _kTextPrimary : Colors.white24,
+                    color: currentIdx > 0
+                        ? dlgPalette.textPrimary
+                        : dlgPalette.textMuted,
                     size: 20,
                   ),
                 ),
                 Text(
                   '${currentIdx + 1}/${sortedCandidates.length}',
-                  style: const TextStyle(
-                    color: _kTextSecondary,
+                  style: TextStyle(
+                    color: dlgPalette.textSecondary,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w700,
                   ),
@@ -2787,8 +2799,8 @@ _resolveAndConfirmAiTmdbMatch(
                   icon: Icon(
                     Icons.chevron_right_rounded,
                     color: currentIdx < sortedCandidates.length - 1
-                        ? _kTextPrimary
-                        : Colors.white24,
+                        ? dlgPalette.textPrimary
+                        : dlgPalette.textMuted,
                     size: 20,
                   ),
                 ),
@@ -2812,18 +2824,18 @@ _resolveAndConfirmAiTmdbMatch(
                               imageUrl: '${AppConstants.baseImageUrl}$tmdbPoster',
                               fit: BoxFit.cover,
                               errorWidget: (_, _, _) => Container(
-                                color: _kSurfaceLight,
-                                child: const Icon(
+                                color: dlgPalette.surfaceElevated,
+                                child: Icon(
                                   Icons.movie_rounded,
-                                  color: _kAccentCyan,
+                                  color: dlgPalette.telegramBlue,
                                 ),
                               ),
                             )
                           : Container(
-                              color: _kSurfaceLight,
-                              child: const Icon(
+                              color: dlgPalette.surfaceElevated,
+                              child: Icon(
                                 Icons.movie_rounded,
-                                color: _kAccentCyan,
+                                color: dlgPalette.telegramBlue,
                               ),
                             ),
                     ),
@@ -2835,8 +2847,8 @@ _resolveAndConfirmAiTmdbMatch(
                       children: [
                         Text(
                           tmdbTitle.isNotEmpty ? tmdbTitle : 'Movie #$tmdbId',
-                          style: const TextStyle(
-                            color: _kTextPrimary,
+                          style: TextStyle(
+                            color: dlgPalette.textPrimary,
                             fontSize: 14.5,
                             fontWeight: FontWeight.w800,
                           ),
@@ -2852,7 +2864,9 @@ _resolveAndConfirmAiTmdbMatch(
                                 vertical: 2.5,
                               ),
                               decoration: BoxDecoration(
-                                color: (yearDiffers ? Colors.amber : _kAccent)
+                                color: (yearDiffers
+                                        ? dlgPalette.warning
+                                        : dlgPalette.accent)
                                     .withValues(alpha: 0.16),
                                 borderRadius: BorderRadius.circular(6),
                               ),
@@ -2865,7 +2879,9 @@ _resolveAndConfirmAiTmdbMatch(
                                             ? 'Release: $tmdbYear'
                                             : 'Release year unknown')),
                                 style: TextStyle(
-                                  color: yearDiffers ? Colors.amber : _kAccent,
+                                  color: yearDiffers
+                                      ? dlgPalette.warning
+                                      : dlgPalette.accent,
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -2878,14 +2894,18 @@ _resolveAndConfirmAiTmdbMatch(
                                   vertical: 2.5,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: (langMatched ? _kAccent : _kAccentCyan)
+                                  color: (langMatched
+                                          ? dlgPalette.accent
+                                          : dlgPalette.telegramBlue)
                                       .withValues(alpha: 0.16),
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
                                   candLang,
                                   style: TextStyle(
-                                    color: langMatched ? _kAccent : _kAccentCyan,
+                                    color: langMatched
+                                        ? dlgPalette.accent
+                                        : dlgPalette.telegramBlue,
                                     fontSize: 11,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -2904,8 +2924,8 @@ _resolveAndConfirmAiTmdbMatch(
                   tmdbOverview,
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _kTextSecondary,
+                  style: TextStyle(
+                    color: dlgPalette.textSecondary,
                     fontSize: 12,
                     height: 1.35,
                   ),
@@ -2916,15 +2936,15 @@ _resolveAndConfirmAiTmdbMatch(
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dlgCtx, false),
-              child: const Text(
+              child: Text(
                 'Cancel',
-                style: TextStyle(color: _kTextSecondary),
+                style: TextStyle(color: dlgPalette.textSecondary),
               ),
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: _kAccent,
-                foregroundColor: const Color(0xFF04140F),
+                backgroundColor: dlgPalette.accent,
+                foregroundColor: dlgPalette.accentForeground,
                 elevation: 0,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
@@ -2974,18 +2994,19 @@ Future<void> showAiSettingsDialog(BuildContext context) async {
     builder: (_) => const _GeminiApiKeyDialog(),
   );
   if (saved == null || !context.mounted) return;
+  final p = AppPalette.of(context);
   final cleared = saved.apiKey.trim().isEmpty;
   ScaffoldMessenger.of(context)
     ..clearSnackBars()
     ..showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: _kCardBg,
+        backgroundColor: p.surface,
         content: Text(
           cleared
               ? 'AI prompt saved to database (using Pollinations AI)'
               : 'Gemini API key & prompt preset saved to database',
-          style: const TextStyle(color: _kAccent, fontWeight: FontWeight.w700),
+          style: TextStyle(color: p.accent, fontWeight: FontWeight.w700),
         ),
       ),
     );
@@ -2998,7 +3019,8 @@ class _GeminiApiKeyDialog extends StatefulWidget {
   State<_GeminiApiKeyDialog> createState() => _GeminiApiKeyDialogState();
 }
 
-class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
+class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog>
+    with _SheetPaletteMixin {
   final TextEditingController _ctrl = TextEditingController();
   final TextEditingController _promptCtrl = TextEditingController(
     text: TelegramStreamService.defaultAiPromptPreset,
@@ -3078,7 +3100,7 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
         borderRadius: BorderRadius.circular(18),
         side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
       ),
-      title: const Text(
+      title: Text(
         'AI Key & Prompt Preset',
         style: TextStyle(
           color: _kTextPrimary,
@@ -3088,13 +3110,13 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
       ),
       content: SingleChildScrollView(
         child: _loading
-            ? const Padding(
-                padding: EdgeInsets.symmetric(vertical: 28),
+            ? Padding(
+                padding: const EdgeInsets.symmetric(vertical: 28),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     CircularProgressIndicator(color: _kAccent, strokeWidth: 2.5),
-                    SizedBox(height: 14),
+                    const SizedBox(height: 14),
                     Text(
                       'Loading settings from database...',
                       style: TextStyle(color: _kTextSecondary, fontSize: 12.5),
@@ -3144,7 +3166,7 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
                           if (!_syncedFromDb)
                             GestureDetector(
                               onTap: _saving ? null : _loadFromDb,
-                              child: const Text(
+                              child: Text(
                                 'Retry',
                                 style: TextStyle(
                                   color: _kTextPrimary,
@@ -3158,7 +3180,7 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
                     ),
                     const SizedBox(height: 12),
                   ],
-                  const Text(
+                  Text(
                     'Gemini API Key (optional — free at aistudio.google.com/apikey). '
                     'Stored in database and shared with the Telegram bot.',
                     style: TextStyle(
@@ -3172,10 +3194,12 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
                     controller: _ctrl,
                     enabled: !_saving,
                     obscureText: _obscureKey,
-                    style: const TextStyle(color: _kTextPrimary, fontSize: 13.5),
+                    style: TextStyle(color: _kTextPrimary, fontSize: 13.5),
                     decoration: InputDecoration(
                       hintText: 'AIza...',
-                      hintStyle: const TextStyle(color: Colors.white38),
+                      hintStyle: TextStyle(
+                        color: _kTextSecondary.withValues(alpha: 0.65),
+                      ),
                       filled: true,
                       fillColor: _kSurfaceLight,
                       suffixIcon: IconButton(
@@ -3195,7 +3219,7 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: _kAccent),
+                        borderSide: BorderSide(color: _kAccent),
                       ),
                     ),
                   ),
@@ -3203,7 +3227,7 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
+                      Text(
                         'Prompt Preset',
                         style: TextStyle(
                           color: _kTextPrimary,
@@ -3216,7 +3240,7 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
                             ? null
                             : () => _promptCtrl.text =
                                 TelegramStreamService.defaultAiPromptPreset,
-                        child: const Text(
+                        child: Text(
                           'Reset Default',
                           style: TextStyle(
                             color: _kAccent,
@@ -3233,11 +3257,13 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
                     enabled: !_saving,
                     maxLines: 4,
                     minLines: 3,
-                    style: const TextStyle(color: _kTextPrimary, fontSize: 12.5),
+                    style: TextStyle(color: _kTextPrimary, fontSize: 12.5),
                     decoration: InputDecoration(
                       hintText: TelegramStreamService.defaultAiPromptPreset,
-                      hintStyle:
-                          const TextStyle(color: Colors.white38, fontSize: 12),
+                      hintStyle: TextStyle(
+                        color: _kTextSecondary.withValues(alpha: 0.65),
+                        fontSize: 12,
+                      ),
                       filled: true,
                       fillColor: _kSurfaceLight,
                       border: OutlineInputBorder(
@@ -3246,7 +3272,7 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: _kAccent),
+                        borderSide: BorderSide(color: _kAccent),
                       ),
                     ),
                   ),
@@ -3274,7 +3300,7 @@ class _GeminiApiKeyDialogState extends State<_GeminiApiKeyDialog> {
         ),
         TextButton(
           onPressed: _saving ? null : () => Navigator.pop(context),
-          child: const Text(
+          child: Text(
             'Cancel',
             style: TextStyle(color: _kTextSecondary),
           ),

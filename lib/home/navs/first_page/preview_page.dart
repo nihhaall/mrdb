@@ -11,17 +11,17 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rating/flutter_rating.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
-import 'package:mrdb/home/navs/downloads_page.dart';
-import 'package:mrdb/services/movie_download_service.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/movie_song_verifier.dart';
 import 'package:mrdb/services/network_service.dart';
 import 'package:mrdb/services/release_notification_service.dart';
-import 'package:mrdb/services/telegram_stream_service.dart';
+import 'package:mrdb/services/telegram_auth_service.dart';
 import 'package:mrdb/widgets/image_gallery_viewer.dart';
-import 'package:mrdb/widgets/mkv_stream_player_page.dart';
-import 'package:mrdb/widgets/movie_collection_sheets.dart';
+import 'package:mrdb/widgets/mkv_stream_player_page.dart'
+    show StreamAudioSourceOption;
 import 'package:mrdb/widgets/movie_share_card.dart';
 import 'package:mrdb/widgets/network_status_widgets.dart';
+import 'package:mrdb/widgets/vidspeed_player_page.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:readmore/readmore.dart';
@@ -95,14 +95,18 @@ class _MoviePreviewState extends State<MoviePreview>
   bool _songsHasKey = true;
   String? _songsError;
   bool _songsLoadedOnce = false;
-  List<TelegramVideoItem> _matchedBotVideos = [];
-  Map<String, VideoWatchProgress> _botWatchProgress = {};
-  Map<String, String> _botLastFrames = {};
-  bool _botVideosLoadedOnce = false;
   bool _isOwner = false;
   Map videos = {};
   List videoList = [];
   List reviews = [];
+
+  int _selectedSeason = 1;
+  final Map<int, List<Map<String, dynamic>>> _tvSeasonEpisodes = {};
+  bool _episodesLoading = false;
+  int? _lastWatchedSeason;
+  int? _lastWatchedEpisode;
+  final Map<String, List<StreamAudioSourceOption>> _prefetchedServers = {};
+  final Map<String, Future<List<StreamAudioSourceOption>>> _serverFutures = {};
 
   YoutubePlayerController? _sliverYtController;
   bool _isPlayingInlineTrailer = false;
@@ -175,14 +179,28 @@ class _MoviePreviewState extends State<MoviePreview>
     getMovieDetails();
     _checkRatingStatus();
     getVideo();
-    _fetchMatchingBotVideos();
     SharedPreferences.getInstance().then((prefs) {
       final list = prefs.getStringList('movie_reminders') ?? [];
-      final isOwner = prefs.getBool('is_owner') ?? false;
+      final isOwner = TelegramAuthService.instance.isOwner;
+      final savedTvPos = prefs.getString('vidspeed_tv_last_${widget.movieId}');
+      int? lastS;
+      int? lastE;
+      if (savedTvPos != null && savedTvPos.contains(':')) {
+        final parts = savedTvPos.split(':');
+        if (parts.length == 2) {
+          lastS = int.tryParse(parts[0]);
+          lastE = int.tryParse(parts[1]);
+        }
+      }
       if (mounted) {
         setState(() {
           _isReminded = list.contains(widget.movieId.toString());
           _isOwner = isOwner;
+          _lastWatchedSeason = lastS;
+          _lastWatchedEpisode = lastE;
+          if (lastS != null && lastS >= 0) {
+            _selectedSeason = lastS;
+          }
         });
       }
     });
@@ -501,7 +519,7 @@ class _MoviePreviewState extends State<MoviePreview>
       final clientId = clientProvider.clientId;
       if (clientId == null) return;
       final doc = await FirebaseFirestore.instance
-          .collection(AppConstants.phone)
+          .collection(AppConstants.tgUsersCollection)
           .doc(clientId)
           .collection('ratings')
           .doc(widget.movieId.toString())
@@ -548,6 +566,101 @@ class _MoviePreviewState extends State<MoviePreview>
     } catch (_) {
       return false;
     }
+  }
+
+  /// Returns `true` when the movie or series has not been released yet
+  /// (either future release/air date or TMDB pre-release status).
+  bool _isUnreleasedTitle() {
+    final status = (movi['status'] ?? '').toString().trim().toLowerCase();
+    if (status == 'planned' ||
+        status == 'in production' ||
+        status == 'post production' ||
+        status == 'rumored') {
+      return true;
+    }
+    final rd = (movi['release_date'] ??
+            movi['first_air_date'] ??
+            widget.subtitle)
+        ?.toString()
+        .trim();
+    if (rd == null || rd.isEmpty) return false;
+    try {
+      final parsed = DateTime.parse(rd);
+      final now = DateTime.now();
+      final releaseDay = DateTime(parsed.year, parsed.month, parsed.day);
+      final today = DateTime(now.year, now.month, now.day);
+      return releaseDay.isAfter(today);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Returns `true` when a movie has an OTT/Digital (or Physical) release
+  /// date on or before today, or has active `watch/providers` streaming/VOD
+  /// availability on TMDB (and no future-only Digital release date).
+  bool _isMovieReleasedOnOtt() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    bool hasPastOrTodayDigital = false;
+    bool hasAnyDigitalDate = false;
+    bool hasFutureDigitalOnly = false;
+
+    final rdResults = (movi['release_dates'] is Map)
+        ? movi['release_dates']['results']
+        : null;
+    if (rdResults is List) {
+      bool sawFutureDigital = false;
+      for (final country in rdResults) {
+        if (country is! Map || country['release_dates'] is! List) continue;
+        for (final rd in country['release_dates']) {
+          if (rd is! Map) continue;
+          final type = (rd['type'] as num?)?.toInt();
+          if (type != 4 && type != 5) continue;
+          final dateStr = rd['release_date']?.toString().trim();
+          if (dateStr == null || dateStr.isEmpty) continue;
+          try {
+            final parsed = DateTime.parse(dateStr);
+            final day = DateTime(parsed.year, parsed.month, parsed.day);
+            if (type == 4) hasAnyDigitalDate = true;
+            if (!day.isAfter(today)) {
+              hasPastOrTodayDigital = true;
+            } else if (type == 4) {
+              sawFutureDigital = true;
+            }
+          } catch (_) {}
+        }
+      }
+      hasFutureDigitalOnly =
+          hasAnyDigitalDate && !hasPastOrTodayDigital && sawFutureDigital;
+    }
+
+    if (hasFutureDigitalOnly) return false;
+    if (hasPastOrTodayDigital) return true;
+
+    final wpResults = (movi['watch/providers'] is Map)
+        ? movi['watch/providers']['results']
+        : null;
+    if (wpResults is Map) {
+      for (final countryData in wpResults.values) {
+        if (countryData is! Map) continue;
+        for (final bucket in const ['flatrate', 'free', 'ads', 'rent', 'buy']) {
+          final list = countryData[bucket];
+          if (list is List && list.isNotEmpty) {
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  bool _canShowWatchOnline() {
+    if (widget.movieId == null || _detailsLoading) return false;
+    if (_isUnreleasedTitle()) return false;
+    if (!_isTvSeries && !_isMovieReleasedOnOtt()) return false;
+    return true;
   }
 
   Future<void> _toggleReminder() async {
@@ -641,13 +754,14 @@ class _MoviePreviewState extends State<MoviePreview>
     final genreNames = genre.map((e) => e.toString()).toList();
     final GlobalKey cardBoundaryKey = GlobalKey();
 
+    final palette = AppPalette.of(context);
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF141620),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        side: BorderSide(color: Color(0xFF222636)),
+      backgroundColor: palette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: palette.border),
       ),
       builder: (ctx) => SafeArea(
         child: SingleChildScrollView(
@@ -659,18 +773,18 @@ class _MoviePreviewState extends State<MoviePreview>
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
+                  Text(
                     'Share Movie Card',
                     style: TextStyle(
-                      color: Color(0xFFE6EDF3),
+                      color: palette.textPrimary,
                       fontSize: 17,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.close_rounded,
-                      color: Colors.white54,
+                      color: palette.textSecondary,
                       size: 20,
                     ),
                     onPressed: () => Navigator.pop(ctx),
@@ -710,8 +824,8 @@ class _MoviePreviewState extends State<MoviePreview>
                     style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                   ),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF00E5A0),
-                    foregroundColor: const Color(0xFF0A0D14),
+                    backgroundColor: palette.accent,
+                    foregroundColor: palette.accentForeground,
                     padding: const EdgeInsets.symmetric(vertical: 13),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14),
@@ -734,16 +848,16 @@ class _MoviePreviewState extends State<MoviePreview>
                     size: 22,
                   ),
                 ),
-                title: const Text(
+                title: Text(
                   'Share Text to WhatsApp',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: palette.textPrimary,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                subtitle: const Text(
+                subtitle: Text(
                   'Send trailer & details directly',
-                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                  style: TextStyle(color: palette.textSecondary, fontSize: 12),
                 ),
                 onTap: () async {
                   Navigator.pop(ctx);
@@ -763,31 +877,31 @@ class _MoviePreviewState extends State<MoviePreview>
                   }
                 },
               ),
-              const Divider(color: Color(0xFF1F2432)),
+              Divider(color: palette.divider),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF00E5A0).withValues(alpha: 0.15),
+                    color: palette.accent.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.copy_rounded,
-                    color: Color(0xFF00E5A0),
+                    color: palette.accent,
                     size: 22,
                   ),
                 ),
-                title: const Text(
+                title: Text(
                   'Copy Recommendation',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: palette.textPrimary,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                subtitle: const Text(
+                subtitle: Text(
                   'Copy formatted title, rating & trailer link',
-                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                  style: TextStyle(color: palette.textSecondary, fontSize: 12),
                 ),
                 onTap: () {
                   Navigator.pop(ctx);
@@ -828,6 +942,7 @@ class _MoviePreviewState extends State<MoviePreview>
         .toList();
     if (parts.isEmpty) return const SizedBox.shrink();
 
+    final palette = AppPalette.of(context);
     final collectionName = _collectionData!['name'] ?? 'Franchise';
 
     return Padding(
@@ -839,15 +954,15 @@ class _MoviePreviewState extends State<MoviePreview>
             padding: const EdgeInsets.symmetric(horizontal: 18),
             child: Row(
               children: [
-                const Icon(Icons.auto_awesome_rounded, color: Color(0xFFFF9F1C), size: 18),
+                Icon(Icons.auto_awesome_rounded, color: palette.upcomingAccent, size: 18),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'More from $collectionName',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: palette.textPrimary,
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
                     ),
@@ -876,25 +991,25 @@ class _MoviePreviewState extends State<MoviePreview>
                       width: 105,
                       height: double.infinity,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF1E2230),
+                        color: palette.surfaceElevated,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.08),
+                          color: palette.border,
                         ),
                       ),
-                      child: const Column(
+                      child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Icon(
                             Icons.movie_outlined,
-                            color: Colors.white30,
+                            color: palette.textMuted,
                             size: 30,
                           ),
-                          SizedBox(height: 6),
+                          const SizedBox(height: 6),
                           Text(
                             'No Poster',
                             style: TextStyle(
-                              color: Colors.white38,
+                              color: palette.textMuted,
                               fontSize: 10.5,
                               fontWeight: FontWeight.w500,
                             ),
@@ -941,7 +1056,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                       placeholder: (context, url) => Container(
                                         width: 105,
                                         height: double.infinity,
-                                        color: const Color(0xFF1E2230),
+                                        color: palette.surfaceElevated,
                                       ),
                                       errorWidget: (context, url, error) =>
                                           buildPosterFallback(),
@@ -955,8 +1070,8 @@ class _MoviePreviewState extends State<MoviePreview>
                           title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: palette.textPrimary,
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                           ),
@@ -964,8 +1079,8 @@ class _MoviePreviewState extends State<MoviePreview>
                         if (year.isNotEmpty)
                           Text(
                             year,
-                            style: const TextStyle(
-                              color: Colors.white54,
+                            style: TextStyle(
+                              color: palette.textSecondary,
                               fontSize: 11,
                             ),
                           ),
@@ -990,6 +1105,7 @@ class _MoviePreviewState extends State<MoviePreview>
       );
       return;
     }
+    final palette = AppPalette.of(context);
     double selectedRating = ((movi['vote_average'] ?? 0) / 2)
         .clamp(1.0, 5.0)
         .toDouble();
@@ -999,15 +1115,15 @@ class _MoviePreviewState extends State<MoviePreview>
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return AlertDialog(
-              backgroundColor: const Color(0xFF181822),
+              backgroundColor: palette.surface,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
+                side: BorderSide(color: palette.border),
               ),
               title: Text(
                 'Rate "${movi['title'] ?? 'Movie'}"',
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: palette.textPrimary,
                   fontSize: 17,
                   fontWeight: FontWeight.bold,
                 ),
@@ -1021,7 +1137,7 @@ class _MoviePreviewState extends State<MoviePreview>
                     size: 34,
                     rating: selectedRating,
                     color: Colors.amber,
-                    borderColor: Colors.grey.shade700,
+                    borderColor: palette.textMuted,
                     allowHalfRating: true,
                     onRatingChanged: (rating) {
                       setDialogState(() {
@@ -1032,8 +1148,8 @@ class _MoviePreviewState extends State<MoviePreview>
                   const SizedBox(height: 12),
                   Text(
                     '${(selectedRating * 2).toStringAsFixed(1)} / 10',
-                    style: const TextStyle(
-                      color: Color(0xFF00E5A0),
+                    style: TextStyle(
+                      color: palette.accent,
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
                     ),
@@ -1044,15 +1160,15 @@ class _MoviePreviewState extends State<MoviePreview>
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(dialogCtx),
-                  child: const Text(
+                  child: Text(
                     'Cancel',
-                    style: TextStyle(color: Colors.grey),
+                    style: TextStyle(color: palette.textSecondary),
                   ),
                 ),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF00E5A0),
-                    foregroundColor: Colors.black,
+                    backgroundColor: palette.accent,
+                    foregroundColor: palette.accentForeground,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -1076,7 +1192,7 @@ class _MoviePreviewState extends State<MoviePreview>
                       final clientId = clientProvider.clientId;
                       if (clientId != null) {
                         await FirebaseFirestore.instance
-                            .collection(AppConstants.phone)
+                            .collection(AppConstants.tgUsersCollection)
                             .doc(clientId)
                             .collection('ratings')
                             .doc(widget.movieId.toString())
@@ -1108,9 +1224,9 @@ class _MoviePreviewState extends State<MoviePreview>
       widget.isSeries ||
       (movi['media_type']?.toString().toLowerCase() == 'tv') ||
       (widget.initialMovie?['media_type']?.toString().toLowerCase() == 'tv') ||
-      (movi['first_air_date'] != null &&
-          movi['release_date'] == null &&
-          movi['name'] != null);
+      (movi['seasons'] is List) ||
+      (movi['number_of_seasons'] != null) ||
+      (movi['first_air_date'] != null && movi['name'] != null);
 
   String get _tmdbMediaSegment => _isTvSeries ? 'tv' : 'movie';
 
@@ -1159,7 +1275,7 @@ class _MoviePreviewState extends State<MoviePreview>
     }
 
     try {
-      final responses = await Future.wait([
+      var responses = await Future.wait([
         NetworkService.instance.getTmdbJson(
           detailsPath,
           timeout: const Duration(seconds: 12),
@@ -1172,11 +1288,36 @@ class _MoviePreviewState extends State<MoviePreview>
         ),
       ]);
 
+      bool resolvedAsTv = _isTvSeries;
+      if (!resolvedAsTv &&
+          (responses[0] is! Map || (responses[0] as Map)['id'] == null)) {
+        final tvFallback = await Future.wait([
+          NetworkService.instance.getTmdbJson(
+            '/3/tv/${widget.movieId}?api_key=${AppConstants.apiKey}&language=en&append_to_response=content_ratings,translations,watch/providers,images&include_image_language=en,null',
+            timeout: const Duration(seconds: 12),
+            onSlowConnection: markSlow,
+          ),
+          NetworkService.instance.getTmdbJson(
+            '/3/tv/${widget.movieId}/credits?api_key=${AppConstants.apiKey}&language=en',
+            timeout: const Duration(seconds: 12),
+            onSlowConnection: markSlow,
+          ),
+        ]);
+        if (tvFallback[0] is Map && (tvFallback[0] as Map)['id'] != null) {
+          responses = tvFallback;
+          resolvedAsTv = true;
+        }
+      }
+
       if (responses[0] is Map) {
         final Map<String, dynamic> response = Map<String, dynamic>.from(
           responses[0] as Map,
         );
-        if (_isTvSeries) {
+        if (resolvedAsTv ||
+            response['seasons'] is List ||
+            (response['first_air_date'] != null && response['name'] != null)) {
+          resolvedAsTv = true;
+          response['media_type'] ??= 'tv';
           response['title'] ??= response['name'];
           response['original_title'] ??= response['original_name'];
           response['release_date'] ??= response['first_air_date'];
@@ -1225,6 +1366,32 @@ class _MoviePreviewState extends State<MoviePreview>
           if (response['belongs_to_collection'] != null &&
               response['belongs_to_collection']['id'] != null) {
             _fetchCollection(response['belongs_to_collection']['id']);
+          }
+          if (_isTvSeries) {
+            final seasons = (response['seasons'] as List? ?? [])
+                .whereType<Map>()
+                .toList();
+            if (seasons.isNotEmpty) {
+              final seasonNums = seasons
+                  .map((s) => (s['season_number'] as num?)?.toInt())
+                  .whereType<int>()
+                  .toList();
+              final defaultSeason = (_lastWatchedSeason != null &&
+                      seasonNums.contains(_lastWatchedSeason))
+                  ? _lastWatchedSeason!
+                  : seasonNums.firstWhere(
+                      (n) => n >= 1,
+                      orElse: () => seasonNums.first,
+                    );
+              _selectedSeason = defaultSeason;
+              _fetchTvSeasonEpisodes(defaultSeason);
+              _prefetchServers(
+                season: defaultSeason,
+                episode: _lastWatchedEpisode ?? 1,
+              );
+            }
+          } else {
+            _prefetchServers();
           }
         }
       }
@@ -1283,13 +1450,10 @@ class _MoviePreviewState extends State<MoviePreview>
         }
       }
 
-      // Fetch reviews, songs, and matched bot videos asynchronously in background
+      // Fetch reviews and songs asynchronously in background
       getReviews();
       if (!_songsLoadedOnce) {
         _fetchMovieSongs();
-      }
-      if (!_botVideosLoadedOnce) {
-        _fetchMatchingBotVideos();
       }
     } catch (e) {
       final classified = await NetworkService.instance.classifyError(e);
@@ -1303,80 +1467,6 @@ class _MoviePreviewState extends State<MoviePreview>
         });
         _startAutoReconnectIfNeeded();
       }
-    }
-  }
-
-  Future<void> _fetchMatchingBotVideos({bool force = false}) async {
-    final tmdbId = int.tryParse(widget.movieId.toString());
-    if (tmdbId == null) return;
-    if (_botVideosLoadedOnce && !force) return;
-    _botVideosLoadedOnce = true;
-    try {
-      final results = await Future.wait([
-        TelegramStreamService.instance.fetchBotVideos(
-          tmdbId: tmdbId,
-          limit: 20,
-          includeHidden: _isOwner,
-        ),
-        TelegramStreamService.instance.getAllWatchProgress(),
-        TelegramStreamService.instance.getAllLastFrames(),
-      ]);
-      final result = results[0] as TelegramVideosResult;
-      final progress = results[1] as Map<String, VideoWatchProgress>;
-      final lastFrames = results[2] as Map<String, String>;
-      if (mounted && result.errorMessage == null) {
-        setState(() {
-          _matchedBotVideos = result.videos;
-          _botWatchProgress = progress;
-          _botLastFrames = lastFrames;
-        });
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _openLinkFilesSheet() async {
-    if (!_isOwner) return;
-    final tmdbId = int.tryParse(widget.movieId.toString());
-    if (tmdbId == null) return;
-    HapticFeedback.lightImpact();
-    final movieTitle =
-        (movi['title'] ?? movi['name'] ?? widget.title ?? 'Movie').toString();
-    final poster = (movi['poster_path'] ?? widget.posterPath)?.toString();
-    final releaseDate = (movi['release_date'] ?? '').toString();
-    final releaseYear =
-        releaseDate.length >= 4 ? releaseDate.substring(0, 4) : null;
-
-    final changed = await showLinkStreamFilesSheet(
-      context,
-      tmdbId: tmdbId,
-      movieTitle: movieTitle,
-      moviePoster: poster,
-      movieYear: releaseYear,
-      initialLinked: _matchedBotVideos,
-    );
-    if (changed == true && mounted) {
-      await _fetchMatchingBotVideos(force: true);
-    }
-  }
-
-  Future<void> _editLinkedBotVideo(TelegramVideoItem item) async {
-    if (!_isOwner) return;
-    HapticFeedback.lightImpact();
-    final updated = await showEditMovieMetadataSheet(context, item: item);
-    if (updated != null && mounted) {
-      await _fetchMatchingBotVideos(force: true);
-    }
-  }
-
-  Future<void> _unlinkLinkedBotVideo(TelegramVideoItem item) async {
-    if (!_isOwner) return;
-    HapticFeedback.lightImpact();
-    final res = await TelegramStreamService.instance.updateBotVideoMetadata(
-      item,
-      clearTmdb: true,
-    );
-    if (res != null && mounted) {
-      await _fetchMatchingBotVideos(force: true);
     }
   }
 
@@ -2111,6 +2201,7 @@ class _MoviePreviewState extends State<MoviePreview>
         .clamp(80.0, 350.0);
     _trailerDefaultHeightDelta = defaultExpandedHeight - clampedPlayerHeight;
 
+    final palette = AppPalette.of(context);
     return PopScope(
       canPop: !_isPlayingInlineTrailer && _trailerProgress.value == 0.0,
       onPopInvokedWithResult: (didPop, result) {
@@ -2120,7 +2211,7 @@ class _MoviePreviewState extends State<MoviePreview>
         }
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFF0D0D14),
+        backgroundColor: palette.bg,
         body: islod
             ? Column(
                 children: [
@@ -2168,7 +2259,7 @@ class _MoviePreviewState extends State<MoviePreview>
                 slivers: [
                   // 1. Cinematic Hero Header with Poster & Title in front of the Sliver
                   SliverAppBar(
-                    backgroundColor: const Color(0xFF0D0D14),
+                    backgroundColor: palette.bg,
                     pinned: true,
                     elevation: 0,
                     expandedHeight: (ui.lerpDouble(
@@ -2317,7 +2408,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                       placeholder: (context, url) => Container(
                                         width: 22,
                                         height: 32,
-                                        color: const Color(0xFF1B1D2C),
+                                        color: palette.surfaceElevated,
                                       ),
                                       errorWidget: (context, url, error) =>
                                           const SizedBox.shrink(),
@@ -2327,8 +2418,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                   Expanded(
                                     child: Text(
                                       movi['title'] ?? widget.title ?? 'Movie',
-                                      style: const TextStyle(
-                                        color: Colors.white,
+                                      style: TextStyle(
+                                        color: palette.textPrimary,
                                         fontSize: 15,
                                         fontWeight: FontWeight.w700,
                                         letterSpacing: -0.2,
@@ -2355,15 +2446,15 @@ class _MoviePreviewState extends State<MoviePreview>
                                       imageUrl: backdrop,
                                       fit: BoxFit.cover,
                                       placeholder: (context, url) => Container(
-                                        color: const Color(0xFF14141E),
+                                        color: palette.surface,
                                       ),
                                       errorWidget: (context, url, error) =>
                                           Container(
-                                        color: const Color(0xFF14141E),
-                                        child: const Icon(
+                                        color: palette.surface,
+                                        child: Icon(
                                           Icons.movie_creation_outlined,
                                           size: 64,
-                                          color: Colors.white24,
+                                          color: palette.textMuted,
                                         ),
                                       ),
                                     );
@@ -2397,10 +2488,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                       colors: [
                                         Colors.black.withValues(alpha: 0.65),
                                         Colors.black.withValues(alpha: 0.2),
-                                        const Color(
-                                          0xFF0D0D14,
-                                        ).withValues(alpha: 0.85),
-                                        const Color(0xFF0D0D14),
+                                        palette.bg.withValues(alpha: 0.88),
+                                        palette.bg,
                                       ],
                                     ),
                                   ),
@@ -2418,67 +2507,142 @@ class _MoviePreviewState extends State<MoviePreview>
                                     child: IgnorePointer(
                                       ignoring: _trailerProgress.value > 0.05 ||
                                           isCollapsed,
-                                      child: Material(
-                                        color: Colors.transparent,
-                                        child: InkWell(
-                                          borderRadius: BorderRadius.circular(
-                                            30,
-                                          ),
-                                          onTap: _handleTrailerTap,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 16,
-                                              vertical: 9,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: Colors.black.withValues(
-                                                alpha: 0.65,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (_canShowWatchOnline()) ...[
+                                            Material(
+                                              color: Colors.transparent,
+                                              child: InkWell(
+                                                borderRadius:
+                                                    BorderRadius.circular(30),
+                                                onTap: () =>
+                                                    _openVidspeedPlayer(),
+                                                child: Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    horizontal: 16,
+                                                    vertical: 9,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color:
+                                                        const Color(0xFFF5B800),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          26,
+                                                        ),
+                                                    boxShadow: [
+                                                      BoxShadow(
+                                                        color: const Color(
+                                                          0xFFF5B800,
+                                                        ).withValues(
+                                                          alpha: 0.4,
+                                                        ),
+                                                        blurRadius: 14,
+                                                        offset:
+                                                            const Offset(0, 4),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      const Icon(
+                                                        Icons
+                                                            .play_circle_filled_rounded,
+                                                        color: Colors.black,
+                                                        size: 20,
+                                                      ),
+                                                      const SizedBox(width: 6),
+                                                      Text(
+                                                        _isTvSeries
+                                                            ? (_lastWatchedSeason !=
+                                                                        null &&
+                                                                    _lastWatchedEpisode !=
+                                                                        null
+                                                                ? 'S$_lastWatchedSeason • E$_lastWatchedEpisode'
+                                                                : 'Watch Now')
+                                                            : 'Watch Now',
+                                                        style: const TextStyle(
+                                                          color: Colors.black,
+                                                          fontSize: 13,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          letterSpacing: 0.2,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
                                               ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                          ],
+                                          Material(
+                                            color: Colors.transparent,
+                                            child: InkWell(
                                               borderRadius:
-                                                  BorderRadius.circular(26),
-                                              border: Border.all(
-                                                color: Colors.white.withValues(
-                                                  alpha: 0.28,
+                                                  BorderRadius.circular(30),
+                                              onTap: _handleTrailerTap,
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 15,
+                                                  vertical: 9,
                                                 ),
-                                                width: 1.2,
-                                              ),
-                                              boxShadow: [
-                                                BoxShadow(
+                                                decoration: BoxDecoration(
                                                   color: Colors.black
-                                                      .withValues(alpha: 0.6),
-                                                  blurRadius: 14,
-                                                  offset: const Offset(0, 4),
-                                                ),
-                                              ],
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                if (videoLoading)
-                                                  LoadingAnimationWidget.staggeredDotsWave(
-                                                    color: Colors.white,
-                                                    size: 18,
-                                                  )
-                                                else
-                                                  const Icon(
-                                                    Icons.play_arrow_rounded,
-                                                    color: Colors.white,
-                                                    size: 24,
+                                                      .withValues(alpha: 0.65),
+                                                  borderRadius:
+                                                      BorderRadius.circular(26),
+                                                  border: Border.all(
+                                                    color: Colors.white
+                                                        .withValues(alpha: 0.28),
+                                                    width: 1.2,
                                                   ),
-                                                const SizedBox(width: 6),
-                                                const Text(
-                                                  'Watch Trailer',
-                                                  style: TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 13,
-                                                    fontWeight: FontWeight.w700,
-                                                    letterSpacing: 0.2,
-                                                  ),
+                                                  boxShadow: [
+                                                    BoxShadow(
+                                                      color: Colors.black
+                                                          .withValues(alpha: 0.6),
+                                                      blurRadius: 14,
+                                                      offset: const Offset(0, 4),
+                                                    ),
+                                                  ],
                                                 ),
-                                              ],
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    if (videoLoading)
+                                                      LoadingAnimationWidget
+                                                          .staggeredDotsWave(
+                                                        color: Colors.white,
+                                                        size: 18,
+                                                      )
+                                                    else
+                                                      const Icon(
+                                                        Icons
+                                                            .movie_creation_outlined,
+                                                        color: Colors.white,
+                                                        size: 18,
+                                                      ),
+                                                    const SizedBox(width: 6),
+                                                    const Text(
+                                                      'Trailer',
+                                                      style: TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        letterSpacing: 0.2,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
                                             ),
                                           ),
-                                        ),
+                                        ],
                                       ),
                                     ),
                                   ),
@@ -2687,20 +2851,26 @@ class _MoviePreviewState extends State<MoviePreview>
                                                         movi['name'] ??
                                                         widget.title ??
                                                         'Movie',
-                                                    style: const TextStyle(
-                                                      color: Colors.white,
+                                                    style: TextStyle(
+                                                      color: palette.textPrimary,
                                                       fontSize: 20,
                                                       fontWeight:
                                                           FontWeight.w800,
                                                       letterSpacing: -0.3,
                                                       height: 1.2,
-                                                      shadows: [
-                                                        Shadow(
-                                                          color: Colors.black87,
-                                                          blurRadius: 6,
-                                                          offset: Offset(0, 2),
-                                                        ),
-                                                      ],
+                                                      shadows: palette.isLight
+                                                          ? null
+                                                          : const [
+                                                              Shadow(
+                                                                color: Colors
+                                                                    .black87,
+                                                                blurRadius: 6,
+                                                                offset: Offset(
+                                                                  0,
+                                                                  2,
+                                                                ),
+                                                              ),
+                                                            ],
                                                     ),
                                                     maxLines: 2,
                                                     overflow:
@@ -2727,26 +2897,26 @@ class _MoviePreviewState extends State<MoviePreview>
                                                         child: Text(
                                                           '"${movi['tagline']}"',
                                                           style: TextStyle(
-                                                            color:
-                                                                const Color(
-                                                                  0xFF00E5A0,
-                                                                ).withValues(
-                                                                  alpha: 0.9,
-                                                                ),
+                                                            color: palette.accent,
                                                             fontSize: 12,
                                                             fontStyle: FontStyle
                                                                 .italic,
-                                                            shadows: const [
-                                                              Shadow(
-                                                                color: Colors
-                                                                    .black87,
-                                                                blurRadius: 4,
-                                                                offset: Offset(
-                                                                  0,
-                                                                  1,
-                                                                ),
-                                                              ),
-                                                            ],
+                                                            shadows: palette
+                                                                    .isLight
+                                                                ? null
+                                                                : const [
+                                                                    Shadow(
+                                                                      color: Colors
+                                                                          .black87,
+                                                                      blurRadius:
+                                                                          4,
+                                                                      offset:
+                                                                          Offset(
+                                                                        0,
+                                                                        1,
+                                                                      ),
+                                                                    ),
+                                                                  ],
                                                           ),
                                                           maxLines: 1,
                                                           overflow: TextOverflow
@@ -2941,8 +3111,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                       ? Icons.bookmark_added_rounded
                                       : Icons.bookmark_add_outlined,
                                   iconColor: isFavorite
-                                      ? const Color(0xFF00E5A0)
-                                      : Colors.white70,
+                                      ? palette.accent
+                                      : palette.textSecondary,
                                   label: isFavorite ? 'In List' : 'My List',
                                   onTap: _toggleFavorite,
                                   isLoading: isFavLoading,
@@ -2956,8 +3126,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                         ? Icons.notifications_active_rounded
                                         : Icons.notification_add_outlined,
                                     iconColor: _isReminded
-                                        ? const Color(0xFFFF9F1C)
-                                        : Colors.white70,
+                                        ? palette.upcomingAccent
+                                        : palette.textSecondary,
                                     label: _isReminded ? 'Reminded' : 'Remind Me',
                                     onTap: _toggleReminder,
                                   ),
@@ -2980,7 +3150,7 @@ class _MoviePreviewState extends State<MoviePreview>
                               Expanded(
                                 child: _buildActionTile(
                                   icon: Icons.share_rounded,
-                                  iconColor: Colors.white70,
+                                  iconColor: palette.textSecondary,
                                   label: 'Share',
                                   onTap: _shareMovie,
                                 ),
@@ -3021,19 +3191,15 @@ class _MoviePreviewState extends State<MoviePreview>
                                       ),
                                       decoration: BoxDecoration(
                                         color: isSelected
-                                            ? Colors.white.withValues(
+                                            ? palette.accent.withValues(
                                                 alpha: 0.16,
                                               )
-                                            : const Color(0xFF1B1D2C),
+                                            : palette.surface,
                                         borderRadius: BorderRadius.circular(17),
                                         border: Border.all(
                                           color: isSelected
-                                              ? Colors.white.withValues(
-                                                  alpha: 0.4,
-                                                )
-                                              : Colors.white.withValues(
-                                                  alpha: 0.12,
-                                                ),
+                                              ? palette.accent
+                                              : palette.border,
                                           width: 1,
                                         ),
                                       ),
@@ -3047,8 +3213,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                                 : Icons.play_arrow_rounded,
                                             size: 16,
                                             color: isSelected
-                                                ? Colors.white
-                                                : Colors.white70,
+                                                ? palette.accent
+                                                : palette.textSecondary,
                                           ),
                                           const SizedBox(width: 5),
                                           ConstrainedBox(
@@ -3061,8 +3227,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 color: isSelected
-                                                    ? Colors.white
-                                                    : Colors.white70,
+                                                    ? palette.accent
+                                                    : palette.textSecondary,
                                                 fontSize: 12,
                                                 fontWeight: isSelected
                                                     ? FontWeight.w700
@@ -3107,12 +3273,11 @@ class _MoviePreviewState extends State<MoviePreview>
                                                     vertical: 5,
                                                   ),
                                               decoration: BoxDecoration(
-                                                color: const Color(0xFF161622),
+                                                color: palette.surface,
                                                 borderRadius:
                                                     BorderRadius.circular(20),
                                                 border: Border.all(
-                                                  color: Colors.white
-                                                      .withValues(alpha: 0.08),
+                                                  color: palette.border,
                                                 ),
                                               ),
                                               child: Row(
@@ -3121,20 +3286,16 @@ class _MoviePreviewState extends State<MoviePreview>
                                                   Container(
                                                     width: 5,
                                                     height: 5,
-                                                    decoration:
-                                                        const BoxDecoration(
-                                                          color: Color(
-                                                            0xFF00E5A0,
-                                                          ),
-                                                          shape:
-                                                              BoxShape.circle,
-                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color: palette.accent,
+                                                      shape: BoxShape.circle,
+                                                    ),
                                                   ),
                                                   const SizedBox(width: 6),
                                                   Text(
                                                     genre[index].toString(),
-                                                    style: const TextStyle(
-                                                      color: Colors.white70,
+                                                    style: TextStyle(
+                                                      color: palette.textSecondary,
                                                       fontSize: 12,
                                                       fontWeight:
                                                           FontWeight.w600,
@@ -3158,9 +3319,9 @@ class _MoviePreviewState extends State<MoviePreview>
                                       SizedBox(
                                         height: 32,
                                         child: Shimmer.fromColors(
-                                          baseColor: const Color(0xFF222233),
+                                          baseColor: palette.shimmerBase,
                                           highlightColor:
-                                              const Color(0xFF3D3D56),
+                                              palette.shimmerHighlight,
                                           period: const Duration(
                                               milliseconds: 1000),
                                           child: Row(
@@ -3169,8 +3330,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                                 width: 76,
                                                 height: 32,
                                                 decoration: BoxDecoration(
-                                                  color:
-                                                      const Color(0xFF222233),
+                                                  color: palette.surface,
                                                   borderRadius:
                                                       BorderRadius.circular(20),
                                                 ),
@@ -3180,8 +3340,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                                 width: 92,
                                                 height: 32,
                                                 decoration: BoxDecoration(
-                                                  color:
-                                                      const Color(0xFF222233),
+                                                  color: palette.surface,
                                                   borderRadius:
                                                       BorderRadius.circular(20),
                                                 ),
@@ -3191,8 +3350,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                                 width: 68,
                                                 height: 32,
                                                 decoration: BoxDecoration(
-                                                  color:
-                                                      const Color(0xFF222233),
+                                                  color: palette.surface,
                                                   borderRadius:
                                                       BorderRadius.circular(20),
                                                 ),
@@ -3202,8 +3360,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                                 width: 80,
                                                 height: 32,
                                                 decoration: BoxDecoration(
-                                                  color:
-                                                      const Color(0xFF222233),
+                                                  color: palette.surface,
                                                   borderRadius:
                                                       BorderRadius.circular(20),
                                                 ),
@@ -3244,20 +3401,18 @@ class _MoviePreviewState extends State<MoviePreview>
                                     trimCollapsedText: ' Read more',
                                     trimExpandedText: '  Show less',
                                     style: TextStyle(
-                                      color: Colors.white.withValues(
-                                        alpha: 0.78,
-                                      ),
+                                      color: palette.textSecondary,
                                       fontSize: 14.5,
                                       height: 1.6,
                                       letterSpacing: 0.2,
                                     ),
-                                    moreStyle: const TextStyle(
-                                      color: Color(0xFF00E5A0),
+                                    moreStyle: TextStyle(
+                                      color: palette.accent,
                                       fontWeight: FontWeight.w700,
                                       fontSize: 13.5,
                                     ),
-                                    lessStyle: const TextStyle(
-                                      color: Color(0xFF00E5A0),
+                                    lessStyle: TextStyle(
+                                      color: palette.accent,
                                       fontWeight: FontWeight.w700,
                                       fontSize: 13.5,
                                     ),
@@ -3268,6 +3423,9 @@ class _MoviePreviewState extends State<MoviePreview>
                           : const SizedBox.shrink(),
                     ),
                   ),
+
+                  // 6b. VidSpeed Watch Online & TV Episodes Section
+                  SliverToBoxAdapter(child: _buildWatchOnlineSection()),
 
                   // 7. Movie Details (Clean Unified Bento Card)
                   SliverToBoxAdapter(
@@ -3298,10 +3456,10 @@ class _MoviePreviewState extends State<MoviePreview>
                                 width: double.infinity,
                                 padding: const EdgeInsets.all(14),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF131622),
+                                  color: palette.surface,
                                   borderRadius: BorderRadius.circular(18),
                                   border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.07),
+                                    color: palette.border,
                                   ),
                                 ),
                                 child: Column(
@@ -3317,7 +3475,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                             value: theatricalDate != null
                                                 ? _formatDate(theatricalDate)
                                                 : 'TBA',
-                                            accent: const Color(0xFF64D2FF),
+                                            accent: palette.telegramBlue,
                                             isHighlighted:
                                                 theatricalDate != null,
                                           ),
@@ -3330,7 +3488,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                             value: digitalDate != null
                                                 ? _formatDate(digitalDate)
                                                 : 'TBA',
-                                            accent: const Color(0xFF00E5A0),
+                                            accent: palette.accent,
                                             isHighlighted: digitalDate != null,
                                           ),
                                         ),
@@ -3339,7 +3497,7 @@ class _MoviePreviewState extends State<MoviePreview>
 
                                     const SizedBox(height: 12),
                                     Divider(
-                                      color: Colors.white.withValues(alpha: 0.06),
+                                      color: palette.divider,
                                       height: 1,
                                     ),
                                     const SizedBox(height: 12),
@@ -3353,21 +3511,21 @@ class _MoviePreviewState extends State<MoviePreview>
                                           icon: Icons.translate_rounded,
                                           label: 'Language',
                                           value: origLang,
-                                          color: const Color(0xFF00E5A0),
+                                          color: palette.accent,
                                         ),
                                         if (runtimeStr.isNotEmpty)
                                           _buildDetailFactChip(
                                             icon: Icons.schedule_rounded,
                                             label: 'Runtime',
                                             value: runtimeStr,
-                                            color: const Color(0xFF64D2FF),
+                                            color: palette.telegramBlue,
                                           ),
                                         if (statusStr.isNotEmpty)
                                           _buildDetailFactChip(
                                             icon: Icons.verified_outlined,
                                             label: 'Status',
                                             value: statusStr,
-                                            color: const Color(0xFFB388FF),
+                                            color: const Color(0xFF8B5CF6),
                                           ),
                                         if (hasBudget)
                                           _buildDetailFactChip(
@@ -3375,14 +3533,14 @@ class _MoviePreviewState extends State<MoviePreview>
                                                 .account_balance_wallet_rounded,
                                             label: 'Budget',
                                             value: budgetText,
-                                            color: const Color(0xFFFFD166),
+                                            color: palette.warning,
                                           ),
                                         if (hasRevenue)
                                           _buildDetailFactChip(
                                             icon: Icons.trending_up_rounded,
                                             label: 'Box Office',
                                             value: revenueText,
-                                            color: const Color(0xFFFF9F1C),
+                                            color: palette.upcomingAccent,
                                           ),
                                       ],
                                     ),
@@ -3391,24 +3549,22 @@ class _MoviePreviewState extends State<MoviePreview>
                                     if (ottPlatforms.isNotEmpty) ...[
                                       const SizedBox(height: 12),
                                       Divider(
-                                        color:
-                                            Colors.white.withValues(alpha: 0.06),
+                                        color: palette.divider,
                                         height: 1,
                                       ),
                                       const SizedBox(height: 12),
                                       Row(
                                         children: [
-                                          const Icon(
+                                          Icon(
                                             Icons.play_circle_outline_rounded,
-                                            color: Color(0xFF00E5A0),
+                                            color: palette.accent,
                                             size: 15,
                                           ),
                                           const SizedBox(width: 6),
                                           Text(
                                             'Streaming On',
                                             style: TextStyle(
-                                              color:
-                                                  Colors.white.withValues(alpha: 0.75),
+                                              color: palette.textSecondary,
                                               fontSize: 12,
                                               fontWeight: FontWeight.w700,
                                             ),
@@ -3428,15 +3584,11 @@ class _MoviePreviewState extends State<MoviePreview>
                                               vertical: 5,
                                             ),
                                             decoration: BoxDecoration(
-                                              color: Colors.white.withValues(
-                                                alpha: 0.04,
-                                              ),
+                                              color: palette.surfaceElevated,
                                               borderRadius:
                                                   BorderRadius.circular(10),
                                               border: Border.all(
-                                                color: Colors.white.withValues(
-                                                  alpha: 0.08,
-                                                ),
+                                                color: palette.border,
                                               ),
                                             ),
                                             child: Row(
@@ -3455,12 +3607,11 @@ class _MoviePreviewState extends State<MoviePreview>
                                                       height: 18,
                                                       fit: BoxFit.cover,
                                                       errorWidget: (_, _, _) =>
-                                                          const Icon(
+                                                          Icon(
                                                         Icons
                                                             .play_circle_fill_rounded,
                                                         size: 16,
-                                                        color:
-                                                            Color(0xFF00E5A0),
+                                                        color: palette.accent,
                                                       ),
                                                     ),
                                                   ),
@@ -3472,8 +3623,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                                     maxLines: 1,
                                                     overflow:
                                                         TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      color: Colors.white,
+                                                    style: TextStyle(
+                                                      color: palette.textPrimary,
                                                       fontSize: 11.5,
                                                       fontWeight:
                                                           FontWeight.w600,
@@ -3553,22 +3704,20 @@ class _MoviePreviewState extends State<MoviePreview>
                                                   mainAxisSize:
                                                       MainAxisSize.min,
                                                   children: [
-                                                    const Text(
+                                                    Text(
                                                       'View All',
                                                       style: TextStyle(
-                                                        color: Color(
-                                                          0xFF00E5A0,
-                                                        ),
+                                                        color: palette.accent,
                                                         fontSize: 12.5,
                                                         fontWeight:
                                                             FontWeight.w700,
                                                       ),
                                                     ),
                                                     const SizedBox(width: 3),
-                                                    const Icon(
+                                                    Icon(
                                                       Icons
                                                           .arrow_forward_ios_rounded,
-                                                      color: Color(0xFF00E5A0),
+                                                      color: palette.accent,
                                                       size: 11,
                                                     ),
                                                   ],
@@ -3640,14 +3789,9 @@ class _MoviePreviewState extends State<MoviePreview>
                                                             14,
                                                           ),
                                                       border: Border.all(
-                                                        color: Colors.white
-                                                            .withValues(
-                                                              alpha: 0.08,
-                                                            ),
+                                                        color: palette.border,
                                                       ),
-                                                      color: const Color(
-                                                        0xFF161622,
-                                                      ),
+                                                      color: palette.surfaceElevated,
                                                     ),
                                                     child: ClipRRect(
                                                     borderRadius:
@@ -3664,30 +3808,26 @@ class _MoviePreviewState extends State<MoviePreview>
                                                                   context,
                                                                   url,
                                                                 ) => Container(
-                                                                  color: const Color(
-                                                                    0xFF161622,
-                                                                  ),
+                                                                  color: palette.surfaceElevated,
                                                                 ),
                                                             errorWidget:
                                                                 (
                                                                   context,
                                                                   url,
                                                                   error,
-                                                                ) => const Center(
+                                                                ) => Center(
                                                                   child: Icon(
                                                                     Icons
                                                                         .person,
-                                                                    color: Colors
-                                                                        .white24,
+                                                                    color: palette.textMuted,
                                                                     size: 36,
                                                                   ),
                                                                 ),
                                                           )
-                                                        : const Center(
+                                                        : Center(
                                                             child: Icon(
                                                               Icons.person,
-                                                              color: Colors
-                                                                  .white24,
+                                                              color: palette.textMuted,
                                                               size: 36,
                                                             ),
                                                           ),
@@ -3697,8 +3837,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                                 const SizedBox(height: 6),
                                                 Text(
                                                   actorName,
-                                                  style: const TextStyle(
-                                                    color: Colors.white,
+                                                  style: TextStyle(
+                                                    color: palette.textPrimary,
                                                     fontSize: 12,
                                                     fontWeight: FontWeight.bold,
                                                   ),
@@ -3710,8 +3850,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                                   Text(
                                                     character,
                                                     style: TextStyle(
-                                                      color:
-                                                          Colors.grey.shade400,
+                                                      color: palette.textSecondary,
                                                       fontSize: 10.5,
                                                     ),
                                                     maxLines: 1,
@@ -3738,10 +3877,7 @@ class _MoviePreviewState extends State<MoviePreview>
                   // 8c. HD Photos & Backdrops Gallery
                   SliverToBoxAdapter(child: _buildGallerySection()),
 
-                  // 8d. Linked Telegram Bot Stream Videos (when tagged with tmdb:<id>)
-                  SliverToBoxAdapter(child: _buildBotStreamSection()),
-
-                  // 8e. Movie Songs & Soundtracks (YouTube Data API v3)
+                  // 8d. Movie Songs & Soundtracks (YouTube Data API v3)
                   SliverToBoxAdapter(child: _buildSongsSection()),
 
                   // 8e. Franchise & Saga Collection
@@ -3797,12 +3933,10 @@ class _MoviePreviewState extends State<MoviePreview>
                                   return Container(
                                     padding: const EdgeInsets.all(14),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFF14141E),
+                                      color: palette.surface,
                                       borderRadius: BorderRadius.circular(16),
                                       border: Border.all(
-                                        color: Colors.white.withValues(
-                                          alpha: 0.06,
-                                        ),
+                                        color: palette.border,
                                       ),
                                     ),
                                     child: Column(
@@ -3814,15 +3948,14 @@ class _MoviePreviewState extends State<MoviePreview>
                                           children: [
                                             CircleAvatar(
                                               radius: 17,
-                                              backgroundColor: const Color(
-                                                0xFF00E5A0,
-                                              ).withValues(alpha: 0.15),
+                                              backgroundColor: palette.accent
+                                                  .withValues(alpha: 0.15),
                                               child: Text(
                                                 author.isNotEmpty
                                                     ? author[0].toUpperCase()
                                                     : '?',
-                                                style: const TextStyle(
-                                                  color: Color(0xFF00E5A0),
+                                                style: TextStyle(
+                                                  color: palette.accent,
                                                   fontWeight: FontWeight.bold,
                                                   fontSize: 13,
                                                 ),
@@ -3836,8 +3969,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                                 children: [
                                                   Text(
                                                     author,
-                                                    style: const TextStyle(
-                                                      color: Colors.white,
+                                                    style: TextStyle(
+                                                      color: palette.textPrimary,
                                                       fontWeight:
                                                           FontWeight.bold,
                                                       fontSize: 13,
@@ -3850,9 +3983,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                                     Text(
                                                       date,
                                                       style: TextStyle(
-                                                        color: Colors
-                                                            .grey
-                                                            .shade500,
+                                                        color: palette.textMuted,
                                                         fontSize: 10.5,
                                                       ),
                                                     ),
@@ -3864,8 +3995,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                                 size: 13,
                                                 rating: rating.toDouble(),
                                                 color: Colors.amber,
-                                                borderColor:
-                                                    Colors.grey.shade700,
+                                                borderColor: palette.textMuted,
                                                 allowHalfRating: true,
                                               ),
                                           ],
@@ -3878,18 +4008,16 @@ class _MoviePreviewState extends State<MoviePreview>
                                           trimCollapsedText: ' Read more',
                                           trimExpandedText: ' Show less',
                                           style: TextStyle(
-                                            color: Colors.white.withValues(
-                                              alpha: 0.72,
-                                            ),
+                                            color: palette.textSecondary,
                                             fontSize: 12.5,
                                             height: 1.4,
                                           ),
-                                          moreStyle: const TextStyle(
-                                            color: Color(0xFF00E5A0),
+                                          moreStyle: TextStyle(
+                                            color: palette.accent,
                                             fontWeight: FontWeight.bold,
                                           ),
-                                          lessStyle: const TextStyle(
-                                            color: Color(0xFF00E5A0),
+                                          lessStyle: TextStyle(
+                                            color: palette.accent,
                                             fontWeight: FontWeight.bold,
                                           ),
                                         ),
@@ -3905,24 +4033,24 @@ class _MoviePreviewState extends State<MoviePreview>
                                 ),
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF14141E),
+                                  color: palette.surface,
                                   borderRadius: BorderRadius.circular(16),
                                   border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.05),
+                                    color: palette.border,
                                   ),
                                 ),
                                 child: Column(
                                   children: [
-                                    const Icon(
+                                    Icon(
                                       Icons.rate_review_outlined,
-                                      color: Colors.white24,
+                                      color: palette.textMuted,
                                       size: 34,
                                     ),
                                     const SizedBox(height: 8),
                                     Text(
                                       'No user reviews yet',
                                       style: TextStyle(
-                                        color: Colors.grey.shade500,
+                                        color: palette.textSecondary,
                                         fontSize: 13,
                                       ),
                                     ),
@@ -3968,24 +4096,25 @@ class _MoviePreviewState extends State<MoviePreview>
   }
 
   Widget _buildMetaCapsule(String text, {IconData? icon}) {
+    final palette = AppPalette.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A24),
+        color: palette.surfaceElevated,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        border: Border.all(color: palette.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 12, color: Colors.white70),
+            Icon(icon, size: 12, color: palette.textSecondary),
             const SizedBox(width: 4),
           ],
           Text(
             text,
-            style: const TextStyle(
-              color: Colors.white70,
+            style: TextStyle(
+              color: palette.textSecondary,
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
             ),
@@ -4031,6 +4160,7 @@ class _MoviePreviewState extends State<MoviePreview>
     required VoidCallback onTap,
     bool isLoading = false,
   }) {
+    final palette = AppPalette.of(context);
     return Material(
       color: Colors.transparent,
       borderRadius: BorderRadius.circular(14),
@@ -4040,20 +4170,20 @@ class _MoviePreviewState extends State<MoviePreview>
         child: Ink(
           padding: const EdgeInsets.symmetric(vertical: 11),
           decoration: BoxDecoration(
-            color: const Color(0xFF14141E),
+            color: palette.surface,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+            border: Border.all(color: palette.border),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (isLoading)
-                const SizedBox(
+                SizedBox(
                   height: 18,
                   width: 18,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    color: Color(0xFF00E5A0),
+                    color: palette.accent,
                   ),
                 )
               else
@@ -4061,8 +4191,8 @@ class _MoviePreviewState extends State<MoviePreview>
               const SizedBox(height: 5),
               Text(
                 label,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: palette.textPrimary,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
@@ -4076,6 +4206,7 @@ class _MoviePreviewState extends State<MoviePreview>
 
   Widget _buildCrewSection() {
     if (_crewMembers.isEmpty) return const SizedBox.shrink();
+    final palette = AppPalette.of(context);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 24),
@@ -4128,12 +4259,12 @@ class _MoviePreviewState extends State<MoviePreview>
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF14141E),
+                      color: palette.surface,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                         color: isDirector
-                            ? const Color(0xFF00E5A0).withValues(alpha: 0.35)
-                            : Colors.white.withValues(alpha: 0.08),
+                            ? palette.accent.withValues(alpha: 0.45)
+                            : palette.border,
                       ),
                     ),
                     child: Row(
@@ -4153,19 +4284,19 @@ class _MoviePreviewState extends State<MoviePreview>
                                         '${AppConstants.baseImageUrl}$profilePath',
                                     fit: BoxFit.cover,
                                     errorWidget: (_, _, _) => Container(
-                                      color: const Color(0xFF1C1F2E),
-                                      child: const Icon(
+                                      color: palette.surfaceElevated,
+                                      child: Icon(
                                         Icons.person,
-                                        color: Colors.white24,
+                                        color: palette.textMuted,
                                         size: 20,
                                       ),
                                     ),
                                   )
                                 : Container(
-                                    color: const Color(0xFF1C1F2E),
-                                    child: const Icon(
+                                    color: palette.surfaceElevated,
+                                    child: Icon(
                                       Icons.person,
-                                      color: Colors.white24,
+                                      color: palette.textMuted,
                                       size: 20,
                                     ),
                                   ),
@@ -4183,8 +4314,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                 name,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
+                                style: TextStyle(
+                                  color: palette.textPrimary,
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -4196,8 +4327,8 @@ class _MoviePreviewState extends State<MoviePreview>
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: isDirector
-                                      ? const Color(0xFF00E5A0)
-                                      : Colors.white54,
+                                      ? palette.accent
+                                      : palette.textSecondary,
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -4219,6 +4350,7 @@ class _MoviePreviewState extends State<MoviePreview>
 
   Widget _buildGallerySection() {
     if (_galleryImages.isEmpty) return const SizedBox.shrink();
+    final palette = AppPalette.of(context);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 24),
@@ -4265,9 +4397,9 @@ class _MoviePreviewState extends State<MoviePreview>
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.1),
+                          color: palette.border,
                         ),
-                        color: const Color(0xFF14141E),
+                        color: palette.surface,
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(13),
@@ -4278,12 +4410,12 @@ class _MoviePreviewState extends State<MoviePreview>
                               imageUrl: 'https://image.tmdb.org/t/p/w780$path',
                               fit: BoxFit.cover,
                               placeholder: (_, _) => Container(
-                                color: const Color(0xFF161824),
+                                color: palette.surfaceElevated,
                               ),
-                              errorWidget: (_, _, _) => const Center(
+                              errorWidget: (_, _, _) => Center(
                                 child: Icon(
                                   Icons.broken_image_rounded,
-                                  color: Colors.white24,
+                                  color: palette.textMuted,
                                 ),
                               ),
                             ),
@@ -4331,579 +4463,842 @@ class _MoviePreviewState extends State<MoviePreview>
     return null;
   }
 
-  Future<void> _openLinkedBotVideo(
-    TelegramVideoItem item, {
-    Duration? startAt,
-    String? localThumbPath,
+  Future<void> _fetchTvSeasonEpisodes(
+    int seasonNumber, {
+    bool force = false,
   }) async {
-    HapticFeedback.lightImpact();
-    if (_isPlayingInlineTrailer) {
-      _sliverYtController?.pause();
+    if (!force && _tvSeasonEpisodes.containsKey(seasonNumber)) {
+      if (mounted) {
+        setState(() {
+          _selectedSeason = seasonNumber;
+          _episodesLoading = false;
+        });
+      }
+      return;
     }
-    final fallbackThumb = _resolveFallbackTmdbThumb();
-    final playerThumbUrl =
-        (item.thumbUrl != null && item.thumbUrl!.trim().isNotEmpty)
-            ? item.thumbUrl
-            : fallbackThumb;
-    final key = TelegramStreamService.progressKeyFor(item);
-    final downloaded = MovieDownloadService.instance.findForVideo(item);
-    final offlinePath = (downloaded != null && downloaded.isCompleted)
-        ? downloaded.playablePath
-        : null;
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => MkvStreamPlayerPage(
-          title: item.metadataEdited ? item.title : item.fileName,
-          streamUrl: offlinePath ?? item.streamUrl,
-          fallbackWebUrl: item.watchUrl,
-          formatLabel: item.formatBadge,
-          progressKey: key,
-          initialPosition: startAt,
-          thumbnailUrl: playerThumbUrl,
-          thumbnailPath: localThumbPath,
-          disabledAudioIndices: item.disabledAudioIndices,
-          isOwner: _isOwner,
+    if (mounted) {
+      setState(() {
+        _selectedSeason = seasonNumber;
+        _episodesLoading = true;
+      });
+    }
+    try {
+      final res = await NetworkService.instance.getTmdbJson(
+        '/3/tv/${widget.movieId}/season/$seasonNumber?api_key=${AppConstants.apiKey}&language=en',
+        timeout: const Duration(seconds: 12),
+      );
+      if (res is Map && res['episodes'] is List && mounted) {
+        final eps = (res['episodes'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        setState(() {
+          _tvSeasonEpisodes[seasonNumber] = eps;
+          if (_selectedSeason == seasonNumber) {
+            _episodesLoading = false;
+          }
+        });
+        return;
+      }
+    } catch (_) {}
+    if (mounted && _selectedSeason == seasonNumber) {
+      setState(() => _episodesLoading = false);
+    }
+  }
+
+  Future<void> _saveLastWatchedTvEpisode(int season, int episode) async {
+    if (mounted) {
+      setState(() {
+        _lastWatchedSeason = season;
+        _lastWatchedEpisode = episode;
+      });
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'vidspeed_tv_last_${widget.movieId}',
+        '$season:$episode',
+      );
+    } catch (_) {}
+  }
+
+  Future<List<StreamAudioSourceOption>> _prefetchServers({
+    int season = 1,
+    int episode = 1,
+  }) {
+    if (widget.movieId == null) {
+      return Future.value(const []);
+    }
+    final key = _isTvSeries ? 'tv_${season}_$episode' : 'movie';
+    final cached = _prefetchedServers[key];
+    if (cached != null && cached.isNotEmpty) {
+      return Future.value(cached);
+    }
+    return _serverFutures.putIfAbsent(key, () async {
+      final list = await VidspeedPlayerPage.fetchAvailableServers(
+        tmdbId: widget.movieId,
+        isTvSeries: _isTvSeries,
+        season: season,
+        episode: episode,
+      );
+      if (mounted) {
+        _prefetchedServers[key] = list;
+      }
+      return list;
+    });
+  }
+
+  Widget _buildServerPickerShimmer() {
+    return Shimmer.fromColors(
+      baseColor: const Color(0xFF1A1F2E),
+      highlightColor: const Color(0xFF283046),
+      period: const Duration(milliseconds: 1100),
+      child: ListView.separated(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+        itemCount: 5,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (_, idx) => Container(
+          height: 60,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF171C2A),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: idx.isEven ? 130 : 104,
+                      height: 13,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      width: 72,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                width: 32,
+                height: 32,
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
-    await _fetchMatchingBotVideos(force: true);
   }
 
-  Future<void> _downloadLinkedBotVideo(TelegramVideoItem item) async {
-    HapticFeedback.lightImpact();
-    final dlSvc = MovieDownloadService.instance;
-    final existing = dlSvc.findForVideo(item);
-    if (existing != null && (existing.isActive || existing.isCompleted)) {
-      if (!mounted) return;
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => const DownloadsPage()),
-      );
-      return;
-    }
-
-    final fallbackThumb = _resolveFallbackTmdbThumb();
-    final displayTitle = item.metadataEdited
-        ? item.title
-        : TelegramStreamService.cleanSearchTitle(item.fileName);
-    final res = await dlSvc.startVideoDownload(
-      item,
-      customTitle: displayTitle.isNotEmpty ? displayTitle : item.fileName,
-      fallbackThumbUrl: fallbackThumb,
+  Future<StreamAudioSourceOption?> _showServerPickerSheet({
+    required String title,
+    required int season,
+    required int episode,
+  }) async {
+    final key = _isTvSeries ? 'tv_${season}_$episode' : 'movie';
+    final cached = _prefetchedServers[key];
+    final future =
+        cached == null ? _prefetchServers(season: season, episode: episode) : null;
+    final fallback = VidspeedPlayerPage.fallbackServersFor(
+      tmdbId: widget.movieId,
+      isTvSeries: _isTvSeries,
+      season: season,
+      episode: episode,
     );
-    if (!mounted) return;
-    ScaffoldMessenger.maybeOf(context)
-      ?..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: const Color(0xFF171C2A),
-          content: Text(
-            res.message,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+
+    return showModalBottomSheet<StreamAudioSourceOption>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final maxHeight = MediaQuery.sizeOf(ctx).height * 0.68;
+        return Container(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          decoration: const BoxDecoration(
+            color: Color(0xFF10141F),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+            border: Border(
+              top: BorderSide(color: Color(0xFF232A3E), width: 1.2),
             ),
           ),
-          action: SnackBarAction(
-            label: 'Downloads',
-            textColor: const Color(0xFF00E5A0),
-            onPressed: () {
-              if (!mounted) return;
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const DownloadsPage()),
-              );
-            },
-          ),
-        ),
-      );
-  }
-
-  Widget _buildQuickDownloadButton(TelegramVideoItem item) {
-    return ListenableBuilder(
-      listenable: MovieDownloadService.instance,
-      builder: (context, _) {
-        final dl = MovieDownloadService.instance.findForVideo(item);
-        final isDownloading = dl?.isActive == true;
-        final isDone = dl?.isCompleted == true && dl?.hasLocalFile == true;
-
-        return InkWell(
-          borderRadius: BorderRadius.circular(99),
-          onTap: () => _downloadLinkedBotVideo(item),
-          child: Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: isDone
-                  ? const Color(0xFF00E5A0).withValues(alpha: 0.22)
-                  : Colors.white.withValues(alpha: 0.08),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: (isDone || isDownloading)
-                    ? const Color(0xFF00E5A0).withValues(alpha: 0.6)
-                    : Colors.white.withValues(alpha: 0.14),
-              ),
-            ),
-            child: isDownloading
-                ? Padding(
-                    padding: const EdgeInsets.all(7),
-                    child: CircularProgressIndicator(
-                      value: dl!.totalBytes > 0 ? dl.progress : null,
-                      strokeWidth: 2,
-                      color: const Color(0xFF00E5A0),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 10),
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white24,
+                      borderRadius: BorderRadius.circular(99),
                     ),
-                  )
-                : Icon(
-                    isDone
-                        ? Icons.download_done_rounded
-                        : Icons.download_rounded,
-                    color: isDone ? const Color(0xFF00E5A0) : Colors.white,
-                    size: 18,
                   ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 14, 10, 12),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF5B800).withValues(
+                            alpha: 0.14,
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: const Color(0xFFF5B800).withValues(
+                              alpha: 0.3,
+                            ),
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.play_circle_filled_rounded,
+                          color: Color(0xFFF5B800),
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Choose Server',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _isTvSeries
+                                  ? '$title • S$season E$episode'
+                                  : '$title • Tap a server to play',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white54,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          color: Colors.white54,
+                          size: 20,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(color: Colors.white10, height: 1),
+                Flexible(
+                  child: cached != null && cached.isNotEmpty
+                      ? _buildServerListView(ctx, cached)
+                      : FutureBuilder<List<StreamAudioSourceOption>>(
+                          future: future,
+                          builder: (_, snap) {
+                            if (snap.connectionState ==
+                                ConnectionState.waiting) {
+                              return _buildServerPickerShimmer();
+                            }
+                            final servers =
+                                (snap.data != null && snap.data!.isNotEmpty)
+                                    ? snap.data!
+                                    : fallback;
+                            return _buildServerListView(ctx, servers);
+                          },
+                        ),
+                ),
+              ],
+            ),
           ),
         );
       },
     );
   }
 
-  Widget _buildQuickStreamThumb(
-    TelegramVideoItem item, {
-    String? localFramePath,
-    double? progressFraction,
-  }) {
-    final fallbackUrl = _resolveFallbackTmdbThumb();
-    final networkUrl =
-        (item.thumbUrl != null && item.thumbUrl!.trim().isNotEmpty)
-            ? item.thumbUrl!
-            : fallbackUrl;
-    Widget imageChild;
-    if (localFramePath != null && File(localFramePath).existsSync()) {
-      imageChild = Image.file(File(localFramePath), fit: BoxFit.cover);
-    } else if (networkUrl != null && networkUrl.isNotEmpty) {
-      imageChild = CachedNetworkImage(
-        imageUrl: networkUrl,
-        fit: BoxFit.cover,
-        errorWidget: (_, _, _) => fallbackUrl != null && fallbackUrl != networkUrl
-            ? CachedNetworkImage(
-                imageUrl: fallbackUrl,
-                fit: BoxFit.cover,
-                errorWidget: (_, _, _) => Container(color: const Color(0xFF1A2034)),
-              )
-            : Container(color: const Color(0xFF1A2034)),
-      );
-    } else {
-      imageChild = Container(
-        color: const Color(0xFF1A2034),
-        child: const Icon(
-          Icons.movie_rounded,
-          color: Colors.white24,
-          size: 26,
-        ),
-      );
-    }
+  Widget _buildServerListView(
+    BuildContext sheetCtx,
+    List<StreamAudioSourceOption> servers,
+  ) {
+    return ListView.separated(
+      shrinkWrap: true,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+      itemCount: servers.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      itemBuilder: (_, idx) {
+        final srv = servers[idx];
+        final lower = srv.label.toLowerCase();
+        final isDefault = srv.id == 'default';
+        final isLang = srv.preferredLangName != null || lower.contains('dub');
+        final isFast = lower.contains('fast');
+        final isHd = lower.contains('4k') || lower.contains('hd');
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: SizedBox(
-        width: 112,
-        height: 68,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            imageChild,
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black.withValues(alpha: 0.12),
-                      Colors.black.withValues(alpha: 0.62),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            Center(
-              child: Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.58),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: const Color(0xFF00E5A0).withValues(alpha: 0.9),
-                    width: 1.3,
-                  ),
-                ),
-                child: const Icon(
-                  Icons.play_arrow_rounded,
-                  color: Color(0xFF00E5A0),
-                  size: 19,
-                ),
-              ),
-            ),
-            Positioned(
-              top: 5,
-              left: 5,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.72),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  item.formatBadge,
-                  style: const TextStyle(
-                    color: Color(0xFF00E5A0),
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-              ),
-            ),
-            if (progressFraction != null && progressFraction > 0)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: LinearProgressIndicator(
-                  value: progressFraction,
-                  minHeight: 3,
-                  backgroundColor: Colors.white24,
-                  valueColor: const AlwaysStoppedAnimation<Color>(
-                    Color(0xFF00E5A0),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
+        final IconData icon = isDefault
+            ? Icons.star_rounded
+            : (isLang
+                ? Icons.translate_rounded
+                : (isFast
+                    ? Icons.bolt_rounded
+                    : (isHd ? Icons.hd_rounded : Icons.dns_rounded)));
+        final String subtitle = isDefault
+            ? 'Recommended'
+            : (isLang ? 'Audio Language' : 'Tap to stream');
 
-  Widget _buildQuickMetaBadge(
-    String text, {
-    Color textColor = Colors.white70,
-    Color? bgColor,
-    IconData? icon,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: bgColor ?? Colors.white.withValues(alpha: 0.07),
-        borderRadius: BorderRadius.circular(7),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 11, color: textColor),
-            const SizedBox(width: 4),
-          ],
-          Flexible(
-            child: Text(
-              text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: textColor,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBotStreamSection() {
-    if (_matchedBotVideos.isEmpty && !_isOwner) {
-      return const SizedBox.shrink();
-    }
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            child: Row(
-              children: [
-                Expanded(
-                  child: _buildSectionHeading(
-                    'Quick Stream',
-                    count: _matchedBotVideos.length,
-                  ),
-                ),
-                if (_isOwner)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: _openLinkFilesSheet,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF00E5A0).withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: const Color(0xFF00E5A0).withValues(alpha: 0.4),
-                        ),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.playlist_add_rounded,
-                            color: Color(0xFF00E5A0),
-                            size: 16,
-                          ),
-                          SizedBox(width: 5),
-                          Text(
-                            'Add File',
-                            style: TextStyle(
-                              color: Color(0xFF00E5A0),
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (_matchedBotVideos.isEmpty && _isOwner)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
-              child: InkWell(
+        return Material(
+          color: const Color(0xFF171C2A),
+          borderRadius: BorderRadius.circular(16),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => Navigator.pop(sheetCtx, srv),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(16),
-                onTap: _openLinkFilesSheet,
-                child: Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF141825),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: const Color(0xFF00E5A0).withValues(alpha: 0.28),
-                    ),
-                  ),
-                  child: const Row(
-                    children: [
-                      Icon(
-                        Icons.library_add_rounded,
-                        color: Color(0xFF00E5A0),
-                        size: 20,
-                      ),
-                      SizedBox(width: 11),
-                      Expanded(
-                        child: Text(
-                          'Save uploaded movie files to this movie collection',
-                          style: TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      Icon(
-                        Icons.chevron_right_rounded,
-                        color: Color(0xFF00E5A0),
-                      ),
-                    ],
-                  ),
+                border: Border.all(
+                  color: isDefault
+                      ? const Color(0xFFF5B800).withValues(alpha: 0.35)
+                      : Colors.white.withValues(alpha: 0.07),
                 ),
               ),
-            ),
-          for (final item in _matchedBotVideos)
-            Builder(
-              builder: (_) {
-                final key = TelegramStreamService.progressKeyFor(item);
-                final progress = _botWatchProgress[key];
-                final canResume = progress != null && progress.canResume;
-                final lastFrame = _botLastFrames[key];
-                final displayName = item.metadataEdited
-                    ? item.title
-                    : TelegramStreamService.cleanSearchTitle(item.fileName);
-                final enabledTracksCount = item.audioTracks.isNotEmpty
-                    ? item.audioTracks
-                        .where((t) => !item.disabledAudioIndices.contains(t.index))
-                        .length
-                    : 0;
-
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-                  child: Container(
+              child: Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
                     decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [Color(0xFF151B2B), Color(0xFF101420)],
-                      ),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: canResume
-                            ? const Color(0xFF00E5A0).withValues(alpha: 0.45)
-                            : Colors.white.withValues(alpha: 0.1),
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.28),
-                          blurRadius: 12,
-                          offset: const Offset(0, 4),
+                      color: const Color(0xFFF5B800).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      icon,
+                      color: const Color(0xFFF5B800),
+                      size: 19,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          srv.label,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 1.5),
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                            color: isDefault
+                                ? const Color(0xFFF5B800)
+                                : Colors.white54,
+                            fontSize: 11.5,
+                            fontWeight:
+                                isDefault ? FontWeight.w600 : FontWeight.w400,
+                          ),
                         ),
                       ],
                     ),
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(16),
-                        onTap: () => _openLinkedBotVideo(
-                          item,
-                          startAt: canResume
-                              ? Duration(milliseconds: progress.positionMs)
-                              : null,
-                          localThumbPath: lastFrame,
+                  ),
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF5B800).withValues(alpha: 0.16),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.play_arrow_rounded,
+                      color: Color(0xFFF5B800),
+                      size: 20,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _openVidspeedPlayer({int? season, int? episode}) async {
+    HapticFeedback.lightImpact();
+    if (_isPlayingInlineTrailer) {
+      _sliverYtController?.pause();
+    }
+    final title =
+        (movi['title'] ?? movi['name'] ?? widget.title ?? 'Watch').toString();
+    final targetSeason = season ?? _lastWatchedSeason ?? _selectedSeason;
+    final targetEpisode = episode ??
+        (season == null ? (_lastWatchedEpisode ?? 1) : 1);
+
+    final selectedServer = await _showServerPickerSheet(
+      title: title,
+      season: targetSeason,
+      episode: targetEpisode,
+    );
+    if (selectedServer == null || !mounted) return;
+
+    if (_isTvSeries) {
+      await _saveLastWatchedTvEpisode(targetSeason, targetEpisode);
+    }
+
+    final maxEps = _tvSeasonEpisodes[targetSeason]?.length;
+    final fallbackThumb = _resolveFallbackTmdbThumb();
+    if (!mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => VidspeedPlayerPage(
+          tmdbId: widget.movieId,
+          title: title,
+          isTvSeries: _isTvSeries,
+          seasonNumber: targetSeason,
+          episodeNumber: targetEpisode,
+          maxEpisodesInSeason: maxEps,
+          onEpisodeChanged: (s, e) => _saveLastWatchedTvEpisode(s, e),
+          thumbnailUrl: fallbackThumb,
+          isOwner: _isOwner,
+          initialAudioSource: selectedServer,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWatchOnlineSection() {
+    if (!_canShowWatchOnline()) {
+      return const SizedBox.shrink();
+    }
+    final palette = AppPalette.of(context);
+
+    if (!_isTvSeries) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(18, 0, 18, 22),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () => _openVidspeedPlayer(),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  palette.accent.withValues(alpha: 0.16),
+                  palette.surface,
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: palette.accent.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: palette.accent,
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                  child: Icon(
+                    Icons.play_arrow_rounded,
+                    color: palette.accentForeground,
+                    size: 28,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Watch Full Movie',
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
                         ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(10),
-                          child: Row(
-                            children: [
-                              _buildQuickStreamThumb(
-                                item,
-                                localFramePath: lastFrame,
-                                progressFraction: canResume
-                                    ? (progress.fraction > 0
-                                        ? progress.fraction
-                                        : 0.12)
-                                    : null,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      displayName.isNotEmpty
-                                          ? displayName
-                                          : item.fileName,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w700,
-                                        height: 1.2,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Wrap(
-                                      spacing: 5,
-                                      runSpacing: 4,
-                                      children: [
-                                        if (canResume)
-                                          _buildQuickMetaBadge(
-                                            'Resume',
-                                            icon: Icons.history_rounded,
-                                            textColor: const Color(0xFF00E5A0),
-                                            bgColor: const Color(0xFF00E5A0)
-                                                .withValues(alpha: 0.14),
-                                          ),
-                                        if (item.language != null &&
-                                            item.language!.trim().isNotEmpty)
-                                          _buildQuickMetaBadge(
-                                            item.language!.trim(),
-                                            textColor: const Color(0xFF00B0FF),
-                                            bgColor: const Color(0xFF00B0FF)
-                                                .withValues(alpha: 0.12),
-                                          )
-                                        else if (enabledTracksCount > 1)
-                                          _buildQuickMetaBadge(
-                                            '$enabledTracksCount Audio',
-                                            icon: Icons.audiotrack_rounded,
-                                            textColor: const Color(0xFF00B0FF),
-                                            bgColor: const Color(0xFF00B0FF)
-                                                .withValues(alpha: 0.12),
-                                          ),
-                                        if (item.fileSize > 0)
-                                          _buildQuickMetaBadge(
-                                            TelegramStreamService.formatBytes(
-                                              item.fileSize,
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              _buildQuickDownloadButton(item),
-                              const SizedBox(width: 6),
-                              if (_isOwner)
-                                Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      tooltip: 'Edit Metadata & Audio',
-                                      constraints: const BoxConstraints(
-                                        minWidth: 32,
-                                        minHeight: 32,
-                                      ),
-                                      padding: EdgeInsets.zero,
-                                      onPressed: () =>
-                                          _editLinkedBotVideo(item),
-                                      icon: const Icon(
-                                        Icons.tune_rounded,
-                                        color: Color(0xFF00E5A0),
-                                        size: 18,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      tooltip: 'Remove from Collection',
-                                      constraints: const BoxConstraints(
-                                        minWidth: 32,
-                                        minHeight: 32,
-                                      ),
-                                      padding: EdgeInsets.zero,
-                                      onPressed: () =>
-                                          _unlinkLinkedBotVideo(item),
-                                      icon: const Icon(
-                                        Icons.link_off_rounded,
-                                        color: Color(0xFFFF6B6B),
-                                        size: 18,
-                                      ),
-                                    ),
-                                  ],
-                                )
-                              else
-                                Container(
-                                  width: 34,
-                                  height: 34,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF00E5A0)
-                                        .withValues(alpha: 0.16),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(
-                                    Icons.play_arrow_rounded,
-                                    color: Color(0xFF00E5A0),
-                                    size: 20,
-                                  ),
-                                ),
-                            ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Play in MRDb Player • Automatic resume',
+                        style: TextStyle(
+                          color: palette.textSecondary,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: palette.accent,
+                  size: 24,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final rawSeasons = (movi['seasons'] as List? ?? [])
+        .whereType<Map>()
+        .where((s) => (s['season_number'] as num?) != null)
+        .toList();
+    final seasons = rawSeasons.where((s) {
+      final sNum = (s['season_number'] as num).toInt();
+      final epCount = (s['episode_count'] as num?)?.toInt() ?? 1;
+      return sNum >= 1 || epCount > 0;
+    }).toList()
+      ..sort((a, b) {
+        final sa = (a['season_number'] as num).toInt();
+        final sb = (b['season_number'] as num).toInt();
+        if (sa == 0 && sb != 0) return 1;
+        if (sb == 0 && sa != 0) return -1;
+        return sa.compareTo(sb);
+      });
+    if (seasons.isEmpty) return const SizedBox.shrink();
+
+    final episodes = _tvSeasonEpisodes[_selectedSeason] ?? const [];
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _buildSectionHeading(
+                  'Seasons & Episodes',
+                  count: seasons.length,
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => _openVidspeedPlayer(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.accent,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.play_arrow_rounded,
+                        color: palette.accentForeground,
+                        size: 16,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        _lastWatchedSeason != null &&
+                                _lastWatchedEpisode != null
+                            ? 'Continue S$_lastWatchedSeason • E$_lastWatchedEpisode'
+                            : 'Watch S$_selectedSeason • E1',
+                        style: TextStyle(
+                          color: palette.accentForeground,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final s in seasons)
+                Builder(
+                  builder: (_) {
+                    final sNum = (s['season_number'] as num).toInt();
+                    final epCount = (s['episode_count'] as num?)?.toInt();
+                    final selected = sNum == _selectedSeason;
+                    final baseLabel = sNum == 0 ? 'Specials' : 'Season $sNum';
+                    final label = (epCount != null && epCount > 0)
+                        ? '$baseLabel • $epCount'
+                        : baseLabel;
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: () => _fetchTvSeasonEpisodes(sNum),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: selected ? palette.accent : palette.surface,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: selected ? palette.accent : palette.border,
+                          ),
+                        ),
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            color: selected
+                                ? palette.accentForeground
+                                : palette.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
+                    );
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (_episodesLoading && episodes.isEmpty)
+            Container(
+              height: 86,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: palette.surface,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  color: palette.accent,
+                ),
+              ),
+            )
+          else if (episodes.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: palette.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: palette.border),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'No episodes loaded for this season yet.',
+                      style: TextStyle(
+                        color: palette.textSecondary,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _fetchTvSeasonEpisodes(
+                      _selectedSeason,
+                      force: true,
+                    ),
+                    child: Text(
+                      'Retry',
+                      style: TextStyle(
+                        color: palette.accent,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _openVidspeedPlayer(
+                      season: _selectedSeason,
+                      episode: 1,
+                    ),
+                    child: Text(
+                      'Play E1',
+                      style: TextStyle(
+                        color: palette.accent,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: episodes.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 8),
+              itemBuilder: (context, index) {
+                final ep = episodes[index];
+                final epNum =
+                    (ep['episode_number'] as num?)?.toInt() ?? (index + 1);
+                final epName = (ep['name'] ?? 'Episode $epNum').toString();
+                final still = (ep['still_path'] ?? '').toString();
+                final runtime = (ep['runtime'] as num?)?.toInt();
+                final isLast = _lastWatchedSeason == _selectedSeason &&
+                    _lastWatchedEpisode == epNum;
+
+                return InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => _openVidspeedPlayer(
+                    season: _selectedSeason,
+                    episode: epNum,
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: isLast
+                            ? palette.accent.withValues(alpha: 0.55)
+                            : palette.border,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            width: 96,
+                            height: 56,
+                            color: palette.surfaceElevated,
+                            child: still.isNotEmpty
+                                ? CachedNetworkImage(
+                                    imageUrl:
+                                        '${AppConstants.baseImageUrl}$still',
+                                    fit: BoxFit.cover,
+                                    errorWidget: (_, _, _) => Icon(
+                                      Icons.tv_rounded,
+                                      color: palette.textMuted,
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.tv_rounded,
+                                    color: palette.textMuted,
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isLast
+                                          ? palette.accent
+                                          : palette.surfaceElevated,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      'E$epNum',
+                                      style: TextStyle(
+                                        color: isLast
+                                            ? palette.accentForeground
+                                            : palette.textPrimary,
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                  if (runtime != null && runtime > 0) ...[
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      '${runtime}m',
+                                      style: TextStyle(
+                                        color: palette.textSecondary,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                epName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.textPrimary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: palette.accent.withValues(alpha: 0.16),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            Icons.play_arrow_rounded,
+                            color: palette.accent,
+                            size: 20,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 );
@@ -4924,6 +5319,7 @@ class _MoviePreviewState extends State<MoviePreview>
         _movieSongs.isEmpty) {
       return const SizedBox.shrink();
     }
+    final palette = AppPalette.of(context);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 24),
@@ -4942,21 +5338,24 @@ class _MoviePreviewState extends State<MoviePreview>
                 InkWell(
                   borderRadius: BorderRadius.circular(14),
                   onTap: () => _searchYouTube('$movieTitle songs'),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
                           Icons.open_in_new_rounded,
-                          color: Color(0xFF00E5A0),
+                          color: palette.accent,
                           size: 13,
                         ),
-                        SizedBox(width: 4),
+                        const SizedBox(width: 4),
                         Text(
                           'YouTube',
                           style: TextStyle(
-                            color: Color(0xFF00E5A0),
+                            color: palette.accent,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                           ),
@@ -4978,12 +5377,12 @@ class _MoviePreviewState extends State<MoviePreview>
                 itemCount: 4,
                 separatorBuilder: (_, _) => const SizedBox(width: 12),
                 itemBuilder: (_, _) => Shimmer.fromColors(
-                  baseColor: const Color(0xFF141724),
-                  highlightColor: const Color(0xFF23283D),
+                  baseColor: palette.shimmerBase,
+                  highlightColor: palette.shimmerHighlight,
                   child: Container(
                     width: 210,
                     decoration: BoxDecoration(
-                      color: Colors.white,
+                      color: palette.surface,
                       borderRadius: BorderRadius.circular(14),
                     ),
                   ),
@@ -5002,10 +5401,10 @@ class _MoviePreviewState extends State<MoviePreview>
                     vertical: 12,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF14141E),
+                    color: palette.surface,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
-                      color: Colors.redAccent.withValues(alpha: 0.3),
+                      color: palette.danger.withValues(alpha: 0.3),
                     ),
                   ),
                   child: Row(
@@ -5013,12 +5412,12 @@ class _MoviePreviewState extends State<MoviePreview>
                       Container(
                         padding: const EdgeInsets.all(9),
                         decoration: BoxDecoration(
-                          color: Colors.redAccent.withValues(alpha: 0.14),
+                          color: palette.danger.withValues(alpha: 0.14),
                           shape: BoxShape.circle,
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.music_note_rounded,
-                          color: Colors.redAccent,
+                          color: palette.danger,
                           size: 20,
                         ),
                       ),
@@ -5031,17 +5430,17 @@ class _MoviePreviewState extends State<MoviePreview>
                               'Listen to "$movieTitle" Songs',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: palette.textPrimary,
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                             const SizedBox(height: 2),
-                            const Text(
+                            Text(
                               'Add YouTube Data API v3 key in keys.dart for in-app songs, or tap to open YouTube.',
                               style: TextStyle(
-                                color: Colors.white54,
+                                color: palette.textSecondary,
                                 fontSize: 11,
                               ),
                             ),
@@ -5049,9 +5448,9 @@ class _MoviePreviewState extends State<MoviePreview>
                         ),
                       ),
                       const SizedBox(width: 8),
-                      const Icon(
+                      Icon(
                         Icons.play_arrow_rounded,
-                        color: Colors.redAccent,
+                        color: palette.danger,
                       ),
                     ],
                   ),
@@ -5097,9 +5496,9 @@ class _MoviePreviewState extends State<MoviePreview>
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(14),
                               border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.1),
+                                color: palette.border,
                               ),
-                              color: const Color(0xFF14141E),
+                              color: palette.surface,
                             ),
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(13),
@@ -5110,12 +5509,12 @@ class _MoviePreviewState extends State<MoviePreview>
                                     imageUrl: thumb,
                                     fit: BoxFit.cover,
                                     placeholder: (_, _) => Container(
-                                      color: const Color(0xFF161824),
+                                      color: palette.surfaceElevated,
                                     ),
-                                    errorWidget: (_, _, _) => const Center(
+                                    errorWidget: (_, _, _) => Center(
                                       child: Icon(
                                         Icons.music_note_rounded,
-                                        color: Colors.white24,
+                                        color: palette.textMuted,
                                         size: 30,
                                       ),
                                     ),
@@ -5153,8 +5552,8 @@ class _MoviePreviewState extends State<MoviePreview>
                             songTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: palette.textPrimary,
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
                             ),
@@ -5165,7 +5564,7 @@ class _MoviePreviewState extends State<MoviePreview>
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: Colors.grey.shade400,
+                                color: palette.textSecondary,
                                 fontSize: 11,
                               ),
                             ),
@@ -5205,17 +5604,18 @@ class _MoviePreviewState extends State<MoviePreview>
     required Color accent,
     required bool isHighlighted,
   }) {
+    final palette = AppPalette.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: isHighlighted
             ? accent.withValues(alpha: 0.08)
-            : Colors.white.withValues(alpha: 0.03),
+            : palette.surfaceElevated,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: isHighlighted
-              ? accent.withValues(alpha: 0.3)
-              : Colors.white.withValues(alpha: 0.06),
+              ? accent.withValues(alpha: 0.32)
+              : palette.border,
         ),
       ),
       child: Column(
@@ -5225,14 +5625,14 @@ class _MoviePreviewState extends State<MoviePreview>
             children: [
               Icon(
                 icon,
-                color: isHighlighted ? accent : Colors.white54,
+                color: isHighlighted ? accent : palette.textMuted,
                 size: 14,
               ),
               const SizedBox(width: 6),
               Text(
                 label,
                 style: TextStyle(
-                  color: isHighlighted ? accent : Colors.white54,
+                  color: isHighlighted ? accent : palette.textMuted,
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
                 ),
@@ -5245,7 +5645,7 @@ class _MoviePreviewState extends State<MoviePreview>
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: isHighlighted ? Colors.white : Colors.white54,
+              color: isHighlighted ? palette.textPrimary : palette.textMuted,
               fontSize: 13,
               fontWeight: FontWeight.w700,
             ),
@@ -5261,12 +5661,13 @@ class _MoviePreviewState extends State<MoviePreview>
     required String value,
     required Color color,
   }) {
+    final palette = AppPalette.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.03),
+        color: palette.surfaceElevated,
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+        border: Border.all(color: palette.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -5275,16 +5676,16 @@ class _MoviePreviewState extends State<MoviePreview>
           const SizedBox(width: 6),
           Text(
             '$label: ',
-            style: const TextStyle(
-              color: Colors.white54,
+            style: TextStyle(
+              color: palette.textSecondary,
               fontSize: 11.5,
               fontWeight: FontWeight.w500,
             ),
           ),
           Text(
             value,
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: palette.textPrimary,
               fontSize: 11.5,
               fontWeight: FontWeight.w700,
             ),
@@ -5295,21 +5696,22 @@ class _MoviePreviewState extends State<MoviePreview>
   }
 
   Widget _buildSectionHeading(String title, {int? count}) {
+    final palette = AppPalette.of(context);
     return Row(
       children: [
         Container(
           width: 3.5,
           height: 16,
           decoration: BoxDecoration(
-            color: const Color(0xFF00E5A0),
+            color: palette.accent,
             borderRadius: BorderRadius.circular(2),
           ),
         ),
         const SizedBox(width: 8),
         Text(
           title,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: palette.textPrimary,
             fontSize: 17,
             fontWeight: FontWeight.bold,
             letterSpacing: -0.2,
@@ -5320,7 +5722,7 @@ class _MoviePreviewState extends State<MoviePreview>
           Text(
             '($count)',
             style: TextStyle(
-              color: Colors.grey.shade500,
+              color: palette.textSecondary,
               fontSize: 13,
               fontWeight: FontWeight.w600,
             ),
@@ -5331,14 +5733,15 @@ class _MoviePreviewState extends State<MoviePreview>
   }
 
   Widget _buildModernShimmer() {
+    final palette = AppPalette.of(context);
     return Shimmer(
       direction: ShimmerDirection.ltr,
       period: const Duration(milliseconds: 1100),
       gradient: LinearGradient(
         colors: [
-          const Color(0xFF14141E),
-          const Color(0xFF222230),
-          const Color(0xFF14141E),
+          palette.shimmerBase,
+          palette.shimmerHighlight,
+          palette.shimmerBase,
         ],
         stops: const [0.0, 0.5, 1.0],
       ),
@@ -5352,7 +5755,7 @@ class _MoviePreviewState extends State<MoviePreview>
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  Container(color: Colors.black),
+                  Container(color: palette.surface),
                   Positioned(
                     left: 16,
                     right: 16,
@@ -5364,19 +5767,12 @@ class _MoviePreviewState extends State<MoviePreview>
                           width: 96,
                           height: 140,
                           decoration: BoxDecoration(
-                            color: const Color(0xFF222230),
+                            color: palette.surfaceElevated,
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.18),
+                              color: palette.border,
                               width: 1.2,
                             ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.7),
-                                blurRadius: 18,
-                                offset: const Offset(0, 6),
-                              ),
-                            ],
                           ),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(13),
@@ -5385,14 +5781,14 @@ class _MoviePreviewState extends State<MoviePreview>
                                     imageUrl: imgUrl(widget.posterPath),
                                     fit: BoxFit.cover,
                                     placeholder: (context, url) => Container(
-                                      color: const Color(0xFF181824),
+                                      color: palette.surfaceElevated,
                                     ),
                                     errorWidget: (context, url, error) =>
                                         Container(
-                                          color: const Color(0xFF181824),
+                                          color: palette.surfaceElevated,
                                         ),
                                   )
-                                : Container(color: const Color(0xFF222230)),
+                                : Container(color: palette.surfaceElevated),
                           ),
                         ),
                         const SizedBox(width: 14),
@@ -5404,8 +5800,8 @@ class _MoviePreviewState extends State<MoviePreview>
                               widget.title != null
                                   ? Text(
                                       widget.title!,
-                                      style: const TextStyle(
-                                        color: Colors.white,
+                                      style: TextStyle(
+                                        color: palette.textPrimary,
                                         fontSize: 20,
                                         fontWeight: FontWeight.w800,
                                         letterSpacing: -0.3,
@@ -5418,7 +5814,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                       height: 22,
                                       width: double.infinity,
                                       decoration: BoxDecoration(
-                                        color: const Color(0xFF222230),
+                                        color: palette.surfaceElevated,
                                         borderRadius: BorderRadius.circular(6),
                                       ),
                                     ),
@@ -5427,7 +5823,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                 height: 14,
                                 width: 140,
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF222230),
+                                  color: palette.surfaceElevated,
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                               ),
@@ -5440,7 +5836,7 @@ class _MoviePreviewState extends State<MoviePreview>
                                     height: 22,
                                     width: 45,
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFF222230),
+                                      color: palette.surfaceElevated,
                                       borderRadius: BorderRadius.circular(6),
                                     ),
                                   ),
@@ -5468,7 +5864,7 @@ class _MoviePreviewState extends State<MoviePreview>
                         height: 28,
                         width: 70,
                         decoration: BoxDecoration(
-                          color: Colors.black,
+                          color: palette.surface,
                           borderRadius: BorderRadius.circular(16),
                         ),
                       ),
@@ -5479,7 +5875,7 @@ class _MoviePreviewState extends State<MoviePreview>
                     height: 52,
                     width: double.infinity,
                     decoration: BoxDecoration(
-                      color: Colors.black,
+                      color: palette.surface,
                       borderRadius: BorderRadius.circular(16),
                     ),
                   ),
@@ -5747,12 +6143,12 @@ class _MovieTrailerSheetState extends State<MovieTrailerSheet> {
                                   ),
                                   decoration: BoxDecoration(
                                     color: const Color(
-                                      0xFF00E5A0,
+                                      0xFFF5B800,
                                     ).withValues(alpha: 0.15),
                                     borderRadius: BorderRadius.circular(6),
                                     border: Border.all(
                                       color: const Color(
-                                        0xFF00E5A0,
+                                        0xFFF5B800,
                                       ).withValues(alpha: 0.3),
                                       width: 1,
                                     ),
@@ -5763,7 +6159,7 @@ class _MovieTrailerSheetState extends State<MovieTrailerSheet> {
                                       const Icon(
                                         Icons.play_arrow_rounded,
                                         size: 14,
-                                        color: Color(0xFF00E5A0),
+                                        color: Color(0xFFF5B800),
                                       ),
                                       const SizedBox(width: 3),
                                       Text(
@@ -5771,7 +6167,7 @@ class _MovieTrailerSheetState extends State<MovieTrailerSheet> {
                                             .toString()
                                             .toUpperCase(),
                                         style: const TextStyle(
-                                          color: Color(0xFF00E5A0),
+                                          color: Color(0xFFF5B800),
                                           fontSize: 10,
                                           fontWeight: FontWeight.w800,
                                           letterSpacing: 0.6,
@@ -5886,10 +6282,10 @@ class _MovieTrailerSheetState extends State<MovieTrailerSheet> {
                               YoutubePlayer(
                                 controller: _ytController,
                                 showVideoProgressIndicator: true,
-                                progressIndicatorColor: const Color(0xFF00E5A0),
+                                progressIndicatorColor: const Color(0xFFF5B800),
                                 progressColors: const ProgressBarColors(
-                                  playedColor: Color(0xFF00E5A0),
-                                  handleColor: Color(0xFF00E5A0),
+                                  playedColor: Color(0xFFF5B800),
+                                  handleColor: Color(0xFFF5B800),
                                   bufferedColor: Colors.white24,
                                   backgroundColor: Colors.white12,
                                 ),
@@ -5899,8 +6295,8 @@ class _MovieTrailerSheetState extends State<MovieTrailerSheet> {
                                   ProgressBar(
                                     isExpanded: true,
                                     colors: const ProgressBarColors(
-                                      playedColor: Color(0xFF00E5A0),
-                                      handleColor: Color(0xFF00E5A0),
+                                      playedColor: Color(0xFFF5B800),
+                                      handleColor: Color(0xFFF5B800),
                                       bufferedColor: Colors.white24,
                                       backgroundColor: Colors.white12,
                                     ),
@@ -6143,12 +6539,12 @@ class _MovieTrailerSheetState extends State<MovieTrailerSheet> {
                             ),
                             decoration: BoxDecoration(
                               color: isSelected
-                                  ? const Color(0xFF00E5A0)
+                                  ? const Color(0xFFF5B800)
                                   : Colors.white.withValues(alpha: 0.08),
                               borderRadius: BorderRadius.circular(20),
                               border: Border.all(
                                 color: isSelected
-                                    ? const Color(0xFF00E5A0)
+                                    ? const Color(0xFFF5B800)
                                     : Colors.white.withValues(alpha: 0.12),
                               ),
                             ),
@@ -6514,24 +6910,25 @@ class AllCastPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return Scaffold(
-      backgroundColor: const Color(0xFF0D0D14),
+      backgroundColor: palette.bg,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0D0D14),
+        backgroundColor: palette.bg,
         elevation: 0,
         leading: Center(
           child: Container(
             width: 38,
             height: 38,
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.06),
+              color: palette.surfaceElevated,
               shape: BoxShape.circle,
             ),
             child: IconButton(
               padding: EdgeInsets.zero,
-              icon: const Icon(
+              icon: Icon(
                 Icons.arrow_back_ios_new_rounded,
-                color: Colors.white,
+                color: palette.textPrimary,
                 size: 16,
               ),
               onPressed: () => Navigator.pop(context),
@@ -6541,17 +6938,17 @@ class AllCastPage extends StatelessWidget {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               'Cast & Crew',
               style: TextStyle(
-                color: Colors.white,
+                color: palette.textPrimary,
                 fontSize: 17,
                 fontWeight: FontWeight.bold,
               ),
             ),
             Text(
               movieTitle,
-              style: TextStyle(color: Colors.grey.shade400, fontSize: 12),
+              style: TextStyle(color: palette.textSecondary, fontSize: 12),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -6559,10 +6956,10 @@ class AllCastPage extends StatelessWidget {
         ),
       ),
       body: actors.isEmpty
-          ? const Center(
+          ? Center(
               child: Text(
                 'No cast information available',
-                style: TextStyle(color: Colors.white54, fontSize: 14),
+                style: TextStyle(color: palette.textSecondary, fontSize: 14),
               ),
             )
           : GridView.builder(
@@ -6609,9 +7006,9 @@ class AllCastPage extends StatelessWidget {
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.08),
+                              color: palette.border,
                             ),
-                            color: const Color(0xFF161622),
+                            color: palette.surfaceElevated,
                           ),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(13),
@@ -6623,21 +7020,21 @@ class AllCastPage extends StatelessWidget {
                                     height: double.infinity,
                                     fit: BoxFit.cover,
                                     placeholder: (context, url) => Container(
-                                      color: const Color(0xFF161622),
+                                      color: palette.surfaceElevated,
                                     ),
                                     errorWidget: (context, url, error) =>
-                                        const Center(
+                                        Center(
                                           child: Icon(
                                             Icons.person,
-                                            color: Colors.white24,
+                                            color: palette.textMuted,
                                             size: 36,
                                           ),
                                         ),
                                   )
-                                : const Center(
+                                : Center(
                                     child: Icon(
                                       Icons.person,
-                                      color: Colors.white24,
+                                      color: palette.textMuted,
                                       size: 36,
                                     ),
                                   ),
@@ -6648,8 +7045,8 @@ class AllCastPage extends StatelessWidget {
                       const SizedBox(height: 6),
                       Text(
                         actorName,
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: palette.textPrimary,
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
                         ),
@@ -6660,7 +7057,7 @@ class AllCastPage extends StatelessWidget {
                         Text(
                           character,
                           style: TextStyle(
-                            color: Colors.grey.shade400,
+                            color: palette.textSecondary,
                             fontSize: 10.5,
                           ),
                           maxLines: 1,
@@ -6762,7 +7159,8 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
 
   @override
   Widget build(BuildContext context) {
-    const accent = Color(0xFF00E5A0);
+    final palette = AppPalette.of(context);
+    final accent = palette.accent;
     final song = widget.songs[_currentIndex];
     final songTitle = song['title'] ?? 'Song';
     final channel = song['channel'] ?? '';
@@ -6780,10 +7178,10 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
       height: sheetHeight,
-      decoration: const BoxDecoration(
-        color: Color(0xFF12141F),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border(top: BorderSide(color: Color(0xFF252A3B), width: 1)),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(top: BorderSide(color: palette.border, width: 1)),
       ),
       child: SafeArea(
         top: _isFullScreenSheet,
@@ -6804,7 +7202,7 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                       color: accent.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.music_note_rounded,
                       color: accent,
                       size: 18,
@@ -6819,15 +7217,15 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                           widget.movieTitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: palette.textPrimary,
                             fontSize: 14,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
                         Text(
                           'Song ${_currentIndex + 1} of ${widget.songs.length}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: accent,
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
@@ -6841,7 +7239,7 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                       _isFullScreenSheet
                           ? Icons.close_fullscreen_rounded
                           : Icons.open_in_full_rounded,
-                      color: Colors.white70,
+                      color: palette.textSecondary,
                       size: 19,
                     ),
                     tooltip: _isFullScreenSheet ? '3/4 Size' : 'Full Screen',
@@ -6853,9 +7251,9 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                     },
                   ),
                   IconButton(
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.close_rounded,
-                      color: Colors.white70,
+                      color: palette.textSecondary,
                       size: 22,
                     ),
                     onPressed: () => Navigator.pop(context),
@@ -6876,7 +7274,7 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                         controller: _ytController,
                         showVideoProgressIndicator: true,
                         progressIndicatorColor: accent,
-                        progressColors: const ProgressBarColors(
+                        progressColors: ProgressBarColors(
                           playedColor: accent,
                           handleColor: accent,
                           bufferedColor: Colors.white24,
@@ -6888,7 +7286,7 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                           const SizedBox(width: 8),
                           ProgressBar(
                             isExpanded: true,
-                            colors: const ProgressBarColors(
+                            colors: ProgressBarColors(
                               playedColor: accent,
                               handleColor: accent,
                               bufferedColor: Colors.white24,
@@ -6931,8 +7329,8 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                           songTitle,
                           maxLines: isCompactHeight ? 1 : 2,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: palette.textPrimary,
                             fontSize: 14.5,
                             fontWeight: FontWeight.w700,
                           ),
@@ -6943,8 +7341,8 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                             channel,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white54,
+                            style: TextStyle(
+                              color: palette.textSecondary,
                               fontSize: 12,
                             ),
                           ),
@@ -6958,7 +7356,7 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                         hasPrev ? () => _playIndex(_currentIndex - 1) : null,
                     icon: Icon(
                       Icons.skip_previous_rounded,
-                      color: hasPrev ? Colors.white : Colors.white24,
+                      color: hasPrev ? palette.textPrimary : palette.textMuted,
                     ),
                     tooltip: 'Previous',
                   ),
@@ -6967,13 +7365,13 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                         hasNext ? () => _playIndex(_currentIndex + 1) : null,
                     icon: Icon(
                       Icons.skip_next_rounded,
-                      color: hasNext ? Colors.white : Colors.white24,
+                      color: hasNext ? palette.textPrimary : palette.textMuted,
                     ),
                     tooltip: 'Next',
                   ),
                   IconButton(
                     onPressed: _openFullscreen,
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.fullscreen_rounded,
                       color: accent,
                     ),
@@ -6981,9 +7379,9 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                   ),
                   IconButton(
                     onPressed: () => _openInYouTube(videoId),
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.open_in_new_rounded,
-                      color: Colors.white70,
+                      color: palette.textSecondary,
                       size: 19,
                     ),
                     tooltip: 'Open in YouTube',
@@ -7036,11 +7434,11 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                                 imageUrl: item['thumb'] ?? '',
                                 fit: BoxFit.cover,
                                 errorWidget: (_, _, _) => Container(
-                                  color: const Color(0xFF1B1F2E),
-                                  child: const Icon(
+                                  color: palette.surfaceElevated,
+                                  child: Icon(
                                     Icons.music_note_rounded,
                                     size: 16,
-                                    color: Colors.white24,
+                                    color: palette.textMuted,
                                   ),
                                 ),
                               ),
@@ -7056,7 +7454,9 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: isCurrent ? accent : Colors.white,
+                                    color: isCurrent
+                                        ? accent
+                                        : palette.textPrimary,
                                     fontSize: 12.5,
                                     fontWeight: isCurrent
                                         ? FontWeight.w700
@@ -7068,8 +7468,8 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                                     item['channel']!,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white54,
+                                    style: TextStyle(
+                                      color: palette.textSecondary,
                                       fontSize: 10.5,
                                     ),
                                   ),
@@ -7077,7 +7477,7 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                             ),
                           ),
                           if (isCurrent)
-                            const Icon(
+                            Icon(
                               Icons.graphic_eq_rounded,
                               color: accent,
                               size: 18,
@@ -7098,7 +7498,7 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                     width: 38,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: Colors.white24,
+                      color: palette.border,
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -7117,7 +7517,7 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                     playerWidget,
                     controlsRow,
                     if (widget.songs.length > 1) ...[
-                      const Divider(color: Color(0xFF1F2434), height: 1),
+                      Divider(color: palette.divider, height: 1),
                       buildQueueList(shrinkWrap: true),
                     ],
                     const SizedBox(height: 8),
@@ -7134,7 +7534,7 @@ class _MovieSongPlayerSheetState extends State<_MovieSongPlayerSheet> {
                 playerWidget,
                 controlsRow,
                 if (widget.songs.length > 1) ...[
-                  const Divider(color: Color(0xFF1F2434), height: 1),
+                  Divider(color: palette.divider, height: 1),
                   Expanded(child: buildQueueList(shrinkWrap: false)),
                 ],
                 const SizedBox(height: 8),

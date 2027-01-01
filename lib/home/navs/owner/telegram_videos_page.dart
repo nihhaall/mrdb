@@ -6,13 +6,14 @@ import 'package:flutter/services.dart';
 import 'package:mrdb/constens/keys.dart';
 import 'package:mrdb/home/navs/downloads_page.dart';
 import 'package:mrdb/home/navs/first_page/preview_page.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/movie_download_service.dart';
+import 'package:mrdb/services/telegram_auth_service.dart';
 import 'package:mrdb/services/telegram_stream_service.dart';
 import 'package:mrdb/services/video_frame_thumbnail_service.dart';
 import 'package:mrdb/widgets/image_gallery_viewer.dart';
 import 'package:mrdb/widgets/mkv_stream_player_page.dart';
 import 'package:mrdb/widgets/movie_collection_sheets.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -26,18 +27,19 @@ class TelegramVideosPage extends StatefulWidget {
 }
 
 class _TelegramVideosPageState extends State<TelegramVideosPage> {
-  static const Color _kBgColor = Color(0xFF000000);
-  static const Color _kCardBg = Color(0xFF10131C);
-  static const Color _kSheetBg = Color(0xFF121622);
-  static const Color _kSurfaceLight = Color(0xFF171C2A);
-  static const Color _kInputBg = Color(0xFF0D1018);
-  static const Color _kCardBorder = Color(0xFF1E2434);
-  static const Color _kAccent = Color(0xFF00E5A0);
-  static const Color _kAccentCyan = Color(0xFF00B0FF);
-  static const Color _kGoldAccent = Color(0xFFF5C451);
-  static const Color _kDanger = Color(0xFFFF6B6B);
-  static const Color _kTextPrimary = Color(0xFFF5F7FA);
-  static const Color _kTextSecondary = Color(0xFF8E97AB);
+  AppPalette get _p => AppPalette.of(context);
+  Color get _kBgColor => _p.bg;
+  Color get _kCardBg => _p.surface;
+  Color get _kSheetBg => _p.surface;
+  Color get _kSurfaceLight => _p.surfaceElevated;
+  Color get _kInputBg => _p.surfaceElevated;
+  Color get _kCardBorder => _p.border;
+  Color get _kAccent => _p.accent;
+  Color get _kAccentCyan => _p.telegramBlue;
+  Color get _kGoldAccent => _p.warning;
+  Color get _kDanger => _p.danger;
+  Color get _kTextPrimary => _p.textPrimary;
+  Color get _kTextSecondary => _p.textSecondary;
 
   final TextEditingController _codeController = TextEditingController();
   final TextEditingController _searchController = TextEditingController();
@@ -55,10 +57,15 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
   bool _isOwner = false;
   bool _ownerUserPreviewMode = false;
   bool get _effectiveOwnerMode => _isOwner && !_ownerUserPreviewMode;
+  bool get _showBotLibrary =>
+      _effectiveOwnerMode || widget.initialBotVideos != null;
   bool _searchFocused = false;
   String? _feedError;
 
   List<TelegramVideoItem> _botVideos = [];
+  List<TelegramVideoItem> _userUploadedVideos = [];
+  bool _userHasMore = false;
+  int _userNextOffset = 0;
   List<TelegramVideoItem> _matchingVideos = [];
   List<Map<String, dynamic>> _matchingMovies = [];
   List<TelegramVideoItem> _savedLinks = [];
@@ -148,7 +155,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               Expanded(
                 child: Text(
                   message,
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: _kTextPrimary,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -176,33 +183,78 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
       _hasMore = true;
       _nextOffset = 0;
     });
-    final prefs = await SharedPreferences.getInstance();
-    final isOwner = prefs.getBool('is_owner') ?? false;
+    final tgSession = TelegramAuthService.instance.currentSession ??
+        await TelegramAuthService.instance.loadSession();
+    final isOwner = tgSession?.isOwner ?? false;
     final includeHidden = isOwner && !_ownerUserPreviewMode;
-    final results = await Future.wait([
-      TelegramStreamService.instance.fetchBotVideos(
-        limit: 10,
-        offset: 0,
-        includeHidden: includeHidden,
-      ),
+    final showBotLibrary =
+        includeHidden || widget.initialBotVideos != null;
+
+    final localFutures = Future.wait([
       TelegramStreamService.instance.getSavedManualVideos(),
       TelegramStreamService.instance.getAllWatchProgress(),
       TelegramStreamService.instance.getAllCapturedFrames(),
       TelegramStreamService.instance.getAllLastFrames(),
     ]);
-    final feed = results[0] as TelegramVideosResult;
-    final saved = results[1] as List<TelegramVideoItem>;
-    final progress = results[2] as Map<String, VideoWatchProgress>;
-    final captured = results[3] as Map<String, String>;
-    final lastFrames = results[4] as Map<String, String>;
-    final dedupedFeed = TelegramStreamService.dedupeVideos(feed.videos);
-    final uniqueSaved = _filterUniqueSaved(saved, dedupedFeed);
+
+    TelegramVideosResult? feed;
+    TelegramVideosResult? userFeed;
+    late final List<Object> localResults;
+    if (showBotLibrary && widget.initialBotVideos == null) {
+      final combined = await Future.wait([
+        TelegramStreamService.instance.fetchBotVideos(
+          limit: 10,
+          offset: 0,
+          includeHidden: includeHidden,
+        ),
+        localFutures,
+      ]);
+      feed = combined[0] as TelegramVideosResult;
+      localResults = combined[1] as List<Object>;
+    } else if (!showBotLibrary &&
+        tgSession != null &&
+        tgSession.telegramUserId > 0) {
+      final combined = await Future.wait([
+        TelegramStreamService.instance.fetchUserUploadedVideos(
+          telegramUserId: tgSession.telegramUserId,
+          authToken: tgSession.authToken,
+          limit: 10,
+          offset: 0,
+        ),
+        localFutures,
+      ]);
+      userFeed = combined[0] as TelegramVideosResult;
+      localResults = combined[1] as List<Object>;
+    } else {
+      localResults = await localFutures;
+    }
+
+    final saved = localResults[0] as List<TelegramVideoItem>;
+    final progress = localResults[1] as Map<String, VideoWatchProgress>;
+    final captured = localResults[2] as Map<String, String>;
+    final lastFrames = localResults[3] as Map<String, String>;
+    final dedupedFeed = widget.initialBotVideos != null
+        ? TelegramStreamService.dedupeVideos(widget.initialBotVideos!)
+        : (feed != null
+            ? TelegramStreamService.dedupeVideos(feed.videos)
+            : <TelegramVideoItem>[]);
+    final dedupedUserFeed = userFeed != null
+        ? TelegramStreamService.dedupeVideos(userFeed.videos)
+        : <TelegramVideoItem>[];
+    final activeGridFeed = showBotLibrary ? dedupedFeed : dedupedUserFeed;
+    final uniqueSaved = _filterUniqueSaved(saved, activeGridFeed);
     if (!mounted) return;
     setState(() {
       _botVideos = dedupedFeed;
-      _feedError = feed.errorMessage;
-      _hasMore = feed.hasMore;
-      _nextOffset = feed.rawCount > 0 ? feed.rawCount : dedupedFeed.length;
+      _userUploadedVideos = dedupedUserFeed;
+      _userHasMore = userFeed != null && userFeed.hasMore;
+      _userNextOffset = userFeed != null && userFeed.rawCount > 0
+          ? userFeed.rawCount
+          : dedupedUserFeed.length;
+      _feedError = showBotLibrary ? feed?.errorMessage : null;
+      _hasMore = feed != null && feed.hasMore;
+      _nextOffset =
+          feed != null && feed.rawCount > 0 ? feed.rawCount : dedupedFeed.length;
       _savedLinks = uniqueSaved;
       _progressMap = progress;
       _capturedFrames = captured;
@@ -261,10 +313,34 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
   Future<void> _loadMoreVideos() async {
     if (_loadingFeed ||
         _loadingMore ||
-        !_hasMore ||
         _searchController.text.trim().isNotEmpty) {
       return;
     }
+    if (!_showBotLibrary) {
+      final tgSession = TelegramAuthService.instance.currentSession;
+      if (tgSession == null || !_userHasMore) return;
+      setState(() => _loadingMore = true);
+      final res = await TelegramStreamService.instance.fetchUserUploadedVideos(
+        telegramUserId: tgSession.telegramUserId,
+        authToken: tgSession.authToken,
+        limit: 10,
+        offset: _userNextOffset,
+      );
+      if (!mounted) return;
+      final merged = TelegramStreamService.dedupeVideos([
+        ..._userUploadedVideos,
+        ...res.videos,
+      ]);
+      setState(() {
+        _userUploadedVideos = merged;
+        _savedLinks = _filterUniqueSaved(_savedLinks, merged);
+        _userNextOffset += res.rawCount > 0 ? res.rawCount : res.videos.length;
+        _userHasMore = res.hasMore && res.rawCount > 0;
+        _loadingMore = false;
+      });
+      return;
+    }
+    if (!_hasMore) return;
     setState(() => _loadingMore = true);
     final res = await TelegramStreamService.instance.fetchBotVideos(
       limit: 10,
@@ -355,9 +431,9 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
 
           return Container(
             padding: EdgeInsets.fromLTRB(20, 12, 20, 24 + bottomInset),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: _kSheetBg,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
               border: Border(
                 top: BorderSide(color: _kCardBorder, width: 1.2),
               ),
@@ -373,7 +449,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                       width: 38,
                       height: 4,
                       decoration: BoxDecoration(
-                        color: Colors.white24,
+                        color: _kCardBorder,
                         borderRadius: BorderRadius.circular(99),
                       ),
                     ),
@@ -391,14 +467,14 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                             color: _kAccent.withValues(alpha: 0.32),
                           ),
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.vpn_key_rounded,
-                          color: _kAccent,
+                          color: _p.accentInk,
                           size: 19,
                         ),
                       ),
                       const SizedBox(width: 12),
-                      const Expanded(
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -424,7 +500,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                       IconButton(
                         tooltip: 'Close',
                         onPressed: () => Navigator.pop(sheetCtx),
-                        icon: const Icon(
+                        icon: Icon(
                           Icons.close_rounded,
                           color: _kTextSecondary,
                           size: 20,
@@ -451,7 +527,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                           child: TextField(
                             controller: _codeController,
                             autofocus: true,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: _kTextPrimary,
                               fontSize: 14,
                               fontWeight: FontWeight.w600,
@@ -465,7 +541,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                               });
                             },
                             onSubmitted: (_) => submit(),
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               hintText: 'MRDB-123-ABC...',
                               hintStyle: TextStyle(color: _kTextSecondary),
                               isDense: true,
@@ -484,7 +560,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                               minWidth: 32,
                               minHeight: 32,
                             ),
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.close_rounded,
                               color: _kTextSecondary,
                               size: 18,
@@ -497,8 +573,8 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                         const SizedBox(width: 4),
                         TextButton.icon(
                           style: TextButton.styleFrom(
-                            foregroundColor: _kAccent,
-                            backgroundColor: _kAccent.withValues(alpha: 0.12),
+                            foregroundColor: _p.accentInk,
+                            backgroundColor: _kAccent.withValues(alpha: 0.14),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 11,
                               vertical: 7,
@@ -532,7 +608,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                     const SizedBox(height: 8),
                     Row(
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.error_outline_rounded,
                           color: _kDanger,
                           size: 14,
@@ -541,7 +617,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                         Expanded(
                           child: Text(
                             inlineError!,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: _kDanger,
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
@@ -563,7 +639,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                               alpha: 0.55,
                             ),
                             elevation: 0,
-                            side: const BorderSide(color: _kCardBorder),
+                            side: BorderSide(color: _kCardBorder),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 10,
                               vertical: 13,
@@ -648,6 +724,45 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
       });
       return;
     }
+    if (!_showBotLibrary) {
+      final lower = q.toLowerCase();
+      final localPool = TelegramStreamService.dedupeVideos([
+        ..._userUploadedVideos,
+        ..._savedLinks,
+      ]);
+      final localMatched = localPool.where((v) {
+        return v.title.toLowerCase().contains(lower) ||
+            v.fileName.toLowerCase().contains(lower) ||
+            (v.tmdbTitle?.toLowerCase().contains(lower) ?? false) ||
+            v.streamCode.toLowerCase().contains(lower) ||
+            (v.quality?.toLowerCase().contains(lower) ?? false) ||
+            (v.language?.toLowerCase().contains(lower) ?? false);
+      }).toList();
+      setState(() {
+        _matchingVideos = localMatched;
+        _matchingMovies = [];
+        _searching = false;
+      });
+      final tgSession = TelegramAuthService.instance.currentSession;
+      if (tgSession != null && tgSession.telegramUserId > 0) {
+        _searchDebounce = Timer(const Duration(milliseconds: 350), () async {
+          final remote = await TelegramStreamService.instance.fetchUserUploadedVideos(
+            telegramUserId: tgSession.telegramUserId,
+            authToken: tgSession.authToken,
+            query: q,
+            limit: 30,
+          );
+          if (!mounted || _searchController.text.trim() != q) return;
+          setState(() {
+            _matchingVideos = TelegramStreamService.dedupeVideos([
+              ...localMatched,
+              ...remote.videos,
+            ]);
+          });
+        });
+      }
+      return;
+    }
     setState(() => _searching = true);
     _searchDebounce = Timer(const Duration(milliseconds: 350), () async {
       final results = await Future.wait([
@@ -725,9 +840,9 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
     final isExtracting = VideoFrameThumbnailService.instance.isExtracting(key);
     final effectiveFallback = isExtracting
         ? Shimmer.fromColors(
-            baseColor: _kSurfaceLight,
-            highlightColor: const Color(0xFF252C40),
-            child: Container(color: _kSurfaceLight),
+            baseColor: _p.shimmerBase,
+            highlightColor: _p.shimmerHighlight,
+            child: Container(color: _p.shimmerBase),
           )
         : (fallback ?? Container(color: _kSurfaceLight));
 
@@ -897,7 +1012,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
         await TelegramStreamService.instance.getSavedManualVideos();
     if (mounted) {
       setState(() {
-        _savedLinks = updatedSaved;
+        _savedLinks = _filterUniqueSaved(updatedSaved, _botVideos);
       });
     }
   }
@@ -936,7 +1051,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           ),
           content: Text(
             res.message,
-            style: const TextStyle(
+            style: TextStyle(
               color: _kTextPrimary,
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -1102,9 +1217,9 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
         ),
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           color: _kSheetBg,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
           border: Border(top: BorderSide(color: _kCardBorder, width: 1.2)),
         ),
         child: SafeArea(
@@ -1119,7 +1234,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                   width: 38,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: Colors.white24,
+                    color: _kCardBorder,
                     borderRadius: BorderRadius.circular(99),
                   ),
                 ),
@@ -1129,7 +1244,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   color: _kTextPrimary,
                   fontSize: 15.5,
                   fontWeight: FontWeight.w800,
@@ -1140,7 +1255,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                 item.streamCode.isNotEmpty
                     ? '${item.streamCode} • ${item.formatBadge}'
                     : item.formatBadge,
-                style: const TextStyle(
+                style: TextStyle(
                   color: _kTextSecondary,
                   fontSize: 11.5,
                 ),
@@ -1158,7 +1273,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               ),
               _buildOwnerActionTile(
                 icon: Icons.tune_rounded,
-                color: _kAccent,
+                color: _p.accentInk,
                 title: 'Edit Name, Metadata & Audio',
                 subtitle: 'Rename file, edit quality/year/language, remove audio',
                 onTap: () {
@@ -1261,7 +1376,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
       ),
       title: Text(
         title,
-        style: const TextStyle(
+        style: TextStyle(
           color: _kTextPrimary,
           fontSize: 13.5,
           fontWeight: FontWeight.w700,
@@ -1271,7 +1386,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
         subtitle,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: const TextStyle(color: _kTextSecondary, fontSize: 11.5),
+        style: TextStyle(color: _kTextSecondary, fontSize: 11.5),
       ),
       onTap: onTap,
     );
@@ -1285,9 +1400,9 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           color: _kSheetBg,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
           border: Border(top: BorderSide(color: _kCardBorder, width: 1.2)),
         ),
         child: SafeArea(
@@ -1299,7 +1414,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                 width: 38,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: Colors.white24,
+                  color: _p.border,
                   borderRadius: BorderRadius.circular(99),
                 ),
               ),
@@ -1311,14 +1426,14 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                   color: _kDanger.withValues(alpha: 0.14),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(
+                child: Icon(
                   Icons.delete_outline_rounded,
                   color: _kDanger,
                   size: 24,
                 ),
               ),
               const SizedBox(height: 14),
-              const Text(
+              Text(
                 'Remove from Stream?',
                 style: TextStyle(
                   color: _kTextPrimary,
@@ -1330,7 +1445,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               Text(
                 '"$title" will be removed from the Stream library.',
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   color: _kTextSecondary,
                   fontSize: 13,
                   height: 1.35,
@@ -1344,7 +1459,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                       style: OutlinedButton.styleFrom(
                         foregroundColor: _kTextPrimary,
                         backgroundColor: _kSurfaceLight.withValues(alpha: 0.5),
-                        side: const BorderSide(color: _kCardBorder),
+                        side: BorderSide(color: _kCardBorder),
                         padding: const EdgeInsets.symmetric(vertical: 13),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),
@@ -1594,13 +1709,13 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                               imageUrl: posterUrl,
                                               fit: BoxFit.cover,
                                               errorWidget: (_, _, _) =>
-                                                  const Icon(
+                                                  Icon(
                                                 Icons.movie_rounded,
                                                 color: _kTextSecondary,
                                                 size: 28,
                                               ),
                                             )
-                                          : const Icon(
+                                          : Icon(
                                               Icons.movie_rounded,
                                               color: _kTextSecondary,
                                               size: 28,
@@ -1622,7 +1737,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                               movieTitle,
                                               maxLines: 2,
                                               overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
+                                              style: TextStyle(
                                                 color: _kTextPrimary,
                                                 fontSize: 16,
                                                 fontWeight: FontWeight.w800,
@@ -1642,7 +1757,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                                   color: _kSurfaceLight,
                                                   shape: BoxShape.circle,
                                                 ),
-                                                child: const Icon(
+                                                child: Icon(
                                                   Icons.close_rounded,
                                                   color: _kTextSecondary,
                                                   size: 16,
@@ -1658,8 +1773,8 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                           metaLine,
                                           maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: _kAccent,
+                                          style: TextStyle(
+                                            color: _p.accentInk,
                                             fontSize: 12,
                                             fontWeight: FontWeight.w600,
                                           ),
@@ -1677,7 +1792,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                   : 'Added to MRDb collection. Open movie profile for full details, cast, and trailers.',
                               maxLines: 3,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 color: _kTextSecondary,
                                 fontSize: 12.8,
                                 height: 1.4,
@@ -1689,7 +1804,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                               child: ElevatedButton.icon(
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: _kAccent,
-                                  foregroundColor: const Color(0xFF04140F),
+                                  foregroundColor: _p.accentForeground,
                                   elevation: 0,
                                   shadowColor: Colors.transparent,
                                   padding: const EdgeInsets.symmetric(
@@ -1770,7 +1885,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
+            color: Colors.black.withValues(alpha: _p.isLight ? 0.06 : 0.35),
             blurRadius: 12,
             offset: const Offset(0, 6),
           ),
@@ -1789,7 +1904,6 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  flex: 11,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -1812,7 +1926,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                           ),
                         ),
                       ),
-                      // Smooth gradient scrim into card body
+                      // Subtle bottom scrim for controls
                       Positioned.fill(
                         child: DecoratedBox(
                           decoration: BoxDecoration(
@@ -1820,16 +1934,16 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
                               colors: [
-                                Colors.black.withValues(alpha: 0.14),
+                                Colors.black.withValues(alpha: 0.16),
                                 Colors.transparent,
-                                _kCardBg.withValues(alpha: 0.90),
+                                Colors.black.withValues(alpha: 0.48),
                               ],
-                              stops: const [0.0, 0.55, 1.0],
+                              stops: const [0.0, 0.5, 1.0],
                             ),
                           ),
                         ),
                       ),
-                      // Quality pill (top-left)
+                      // Quality + Hidden pill (top-left)
                       Positioned(
                         top: 8,
                         left: 8,
@@ -1839,61 +1953,34 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.72),
-                            borderRadius: BorderRadius.circular(7),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.14),
-                            ),
+                            color: Colors.black.withValues(alpha: 0.68),
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Text(
-                            quality,
-                            style: const TextStyle(
-                              color: _kTextPrimary,
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.3,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (item.hiddenForUsers)
-                        Positioned(
-                          left: 8,
-                          top: 33,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.78),
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(
-                                color: _kGoldAccent.withValues(alpha: 0.55),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                quality,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.3,
+                                ),
                               ),
-                            ),
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
+                              if (item.hiddenForUsers) ...[
+                                const SizedBox(width: 4),
                                 Icon(
                                   Icons.visibility_off_rounded,
                                   color: _kGoldAccent,
                                   size: 11,
                                 ),
-                                SizedBox(width: 4),
-                                Text(
-                                  'Hidden',
-                                  style: TextStyle(
-                                    color: _kGoldAccent,
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
                               ],
-                            ),
+                            ],
                           ),
                         ),
-                      // Collection movie info + Owner collection link & options (top-right)
+                      ),
+                      // Collection movie info & Owner options (top-right)
                       if ((item.tmdbId != null && item.tmdbId! > 0) || canDelete)
                         Positioned(
                           top: 8,
@@ -1904,22 +1991,22 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                               if (item.tmdbId != null && item.tmdbId! > 0)
                                 GestureDetector(
                                   behavior: HitTestBehavior.opaque,
-                                  onTap: () => _showCollectionMovieInfoDialog(item),
+                                  onTap: () =>
+                                      _showCollectionMovieInfoDialog(item),
                                   child: Tooltip(
                                     message: 'Movie Info',
                                     child: Container(
                                       width: 28,
                                       height: 28,
                                       decoration: BoxDecoration(
-                                        color: Colors.black.withValues(alpha: 0.76),
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: _kAccentCyan.withValues(alpha: 0.65),
+                                        color: Colors.black.withValues(
+                                          alpha: 0.64,
                                         ),
+                                        shape: BoxShape.circle,
                                       ),
                                       child: const Icon(
                                         Icons.info_outline_rounded,
-                                        color: _kAccentCyan,
+                                        color: Colors.white,
                                         size: 15,
                                       ),
                                     ),
@@ -1940,22 +2027,19 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                       height: 28,
                                       decoration: BoxDecoration(
                                         color: item.tmdbId != null
-                                            ? _kAccent.withValues(alpha: 0.92)
-                                            : Colors.black.withValues(alpha: 0.72),
+                                            ? _kAccent
+                                            : Colors.black.withValues(
+                                                alpha: 0.64,
+                                              ),
                                         shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: item.tmdbId != null
-                                              ? _kAccent
-                                              : Colors.white.withValues(alpha: 0.14),
-                                        ),
                                       ),
                                       child: Icon(
                                         item.tmdbId != null
                                             ? Icons.library_add_check_rounded
                                             : Icons.library_add_rounded,
                                         color: item.tmdbId != null
-                                            ? const Color(0xFF04140F)
-                                            : _kTextPrimary,
+                                            ? _p.accentForeground
+                                            : Colors.white,
                                         size: 14.5,
                                       ),
                                     ),
@@ -1971,16 +2055,15 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                       width: 28,
                                       height: 28,
                                       decoration: BoxDecoration(
-                                        color: Colors.black.withValues(alpha: 0.72),
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: Colors.white.withValues(alpha: 0.14),
+                                        color: Colors.black.withValues(
+                                          alpha: 0.64,
                                         ),
+                                        shape: BoxShape.circle,
                                       ),
                                       child: const Icon(
                                         Icons.more_horiz_rounded,
-                                        color: _kAccent,
-                                        size: 15.5,
+                                        color: Colors.white,
+                                        size: 16,
                                       ),
                                     ),
                                   ),
@@ -1989,7 +2072,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                             ],
                           ),
                         ),
-                      // Unique Download capsule (bottom-left) + Play chip (bottom-right)
+                      // Download button (bottom-left) + Play button (bottom-right)
                       Positioned(
                         left: 8,
                         bottom: hasProgress ? 9 : 8,
@@ -2006,15 +2089,15 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                             shape: BoxShape.circle,
                             boxShadow: [
                               BoxShadow(
-                                color: _kAccent.withValues(alpha: 0.35),
-                                blurRadius: 8,
+                                color: Colors.black.withValues(alpha: 0.3),
+                                blurRadius: 6,
                                 offset: const Offset(0, 2),
                               ),
                             ],
                           ),
-                          child: const Icon(
+                          child: Icon(
                             Icons.play_arrow_rounded,
-                            color: Color(0xFF04140F),
+                            color: _p.accentForeground,
                             size: 20,
                           ),
                         ),
@@ -2028,7 +2111,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                             value: progress.fraction,
                             minHeight: 3,
                             backgroundColor: Colors.black45,
-                            valueColor: const AlwaysStoppedAnimation<Color>(
+                            valueColor: AlwaysStoppedAnimation<Color>(
                               _kAccent,
                             ),
                           ),
@@ -2036,57 +2119,57 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                     ],
                   ),
                 ),
-                Expanded(
-                  flex: 7,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(11, 8, 11, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: _kTextPrimary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            height: 1.22,
-                          ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: _kTextPrimary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.2,
                         ),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            if (hasProgress) ...[
-                              Container(
-                                width: 6,
-                                height: 6,
-                                margin: const EdgeInsets.only(right: 5),
-                                decoration: const BoxDecoration(
-                                  color: _kAccent,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                            ],
-                            Expanded(
-                              child: Text(
-                                sub,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: hasProgress ? _kAccent : _kTextSecondary,
-                                  fontSize: 11,
-                                  fontWeight: hasProgress
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                ),
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          if (hasProgress) ...[
+                            Container(
+                              width: 6,
+                              height: 6,
+                              margin: const EdgeInsets.only(right: 5),
+                              decoration: BoxDecoration(
+                                color: _p.accentInk,
+                                shape: BoxShape.circle,
                               ),
                             ),
                           ],
-                        ),
-                      ],
-                    ),
+                          Expanded(
+                            child: Text(
+                              sub,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: hasProgress
+                                    ? _p.accentInk
+                                    : _kTextSecondary,
+                                fontSize: 11,
+                                fontWeight: hasProgress
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -2116,7 +2199,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
         if (isDone) {
           pillBg = _kAccent;
           borderColor = _kAccent;
-          fgColor = const Color(0xFF04140F);
+          fgColor = _p.accentForeground;
           label = 'Offline';
           icon = Icons.download_done_rounded;
         } else if (isDownloading) {
@@ -2138,9 +2221,9 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           label = 'Retry';
           icon = Icons.refresh_rounded;
         } else {
-          pillBg = const Color(0xFF0B0F1A).withValues(alpha: 0.84);
-          borderColor = Colors.white.withValues(alpha: 0.22);
-          fgColor = _kTextPrimary;
+          pillBg = Colors.black.withValues(alpha: 0.74);
+          borderColor = Colors.white.withValues(alpha: 0.24);
+          fgColor = Colors.white;
           label = 'Save';
           icon = Icons.arrow_downward_rounded;
         }
@@ -2220,11 +2303,11 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
         color: _kSurfaceLight,
         borderRadius: BorderRadius.circular(14),
       ),
-      child: const Column(
+      child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(Icons.movie_outlined, color: _kTextSecondary, size: 28),
-          SizedBox(height: 4),
+          const SizedBox(height: 4),
           Text(
             'No Poster',
             style: TextStyle(color: _kTextSecondary, fontSize: 10),
@@ -2293,7 +2376,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(
+                                Icon(
                                   Icons.star_rounded,
                                   color: _kGoldAccent,
                                   size: 11,
@@ -2321,7 +2404,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 color: _kTextPrimary,
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
@@ -2330,7 +2413,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
             if (year.isNotEmpty)
               Text(
                 year,
-                style: const TextStyle(color: _kTextSecondary, fontSize: 10.5),
+                style: TextStyle(color: _kTextSecondary, fontSize: 10.5),
               ),
           ],
         ),
@@ -2340,8 +2423,8 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
 
   Widget _buildShimmerGrid({int count = 4}) {
     return Shimmer.fromColors(
-      baseColor: const Color(0xFF10131C),
-      highlightColor: const Color(0xFF1B2030),
+      baseColor: _p.shimmerBase,
+      highlightColor: _p.shimmerHighlight,
       child: GridView.builder(
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
@@ -2364,49 +2447,32 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  flex: 11,
                   child: Container(color: _kSurfaceLight),
                 ),
-                Expanded(
-                  flex: 7,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              height: 11,
-                              width: double.infinity,
-                              decoration: BoxDecoration(
-                                color: _kSurfaceLight,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Container(
-                              height: 11,
-                              width: 78,
-                              decoration: BoxDecoration(
-                                color: _kSurfaceLight,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                            ),
-                          ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        height: 12,
+                        width: double.infinity,
+                        decoration: BoxDecoration(
+                          color: _kSurfaceLight,
+                          borderRadius: BorderRadius.circular(4),
                         ),
-                        Container(
-                          height: 9,
-                          width: 64,
-                          decoration: BoxDecoration(
-                            color: _kSurfaceLight,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
+                      ),
+                      const SizedBox(height: 6),
+                      Container(
+                        height: 10,
+                        width: 78,
+                        decoration: BoxDecoration(
+                          color: _kSurfaceLight,
+                          borderRadius: BorderRadius.circular(4),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -2447,14 +2513,14 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                 width: 1.4,
               ),
             ),
-            child: const Icon(
+            child: Icon(
               Icons.play_circle_fill_rounded,
               color: _kAccent,
               size: 32,
             ),
           ),
           const SizedBox(height: 16),
-          const Text(
+          Text(
             'Ready to Stream',
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -2464,7 +2530,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             'Watch movies in HD with fast seek and automatic resume.',
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -2508,7 +2574,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                   style: OutlinedButton.styleFrom(
                     foregroundColor: _kTextPrimary,
                     backgroundColor: _kSurfaceLight.withValues(alpha: 0.5),
-                    side: const BorderSide(color: _kCardBorder),
+                    side: BorderSide(color: _kCardBorder),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
                       vertical: 12,
@@ -2532,7 +2598,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                 child: ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: _kAccent,
-                    foregroundColor: const Color(0xFF04140F),
+                    foregroundColor: _p.accentForeground,
                     elevation: 0,
                     shadowColor: Colors.transparent,
                     padding: const EdgeInsets.symmetric(
@@ -2579,7 +2645,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               color: _kGoldAccent.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: const Icon(
+            child: Icon(
               Icons.wifi_off_rounded,
               color: _kGoldAccent,
               size: 20,
@@ -2592,14 +2658,14 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               children: [
                 Text(
                   _feedError ?? 'Could not reach stream server',
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: _kTextPrimary,
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 2),
-                const Text(
+                Text(
                   'You can still play using a Stream Code.',
                   style: TextStyle(
                     color: _kTextSecondary,
@@ -2725,7 +2791,9 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.32),
+                      color: Colors.black.withValues(
+                        alpha: _p.isLight ? 0.06 : 0.32,
+                      ),
                       blurRadius: 12,
                       offset: const Offset(0, 6),
                     ),
@@ -2800,7 +2868,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                     ),
                                     child: Text(
                                       quality,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         color: _kTextPrimary,
                                         fontSize: 10,
                                         fontWeight: FontWeight.w700,
@@ -2828,7 +2896,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                             color: Colors.white24,
                                           ),
                                         ),
-                                        child: const Icon(
+                                        child: Icon(
                                           Icons.close_rounded,
                                           color: _kTextPrimary,
                                           size: 14,
@@ -2851,7 +2919,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                         width: 1.4,
                                       ),
                                     ),
-                                    child: const Icon(
+                                    child: Icon(
                                       Icons.play_arrow_rounded,
                                       color: _kAccent,
                                       size: 24,
@@ -2868,7 +2936,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                       minHeight: 3.5,
                                       backgroundColor: Colors.white24,
                                       valueColor:
-                                          const AlwaysStoppedAnimation<Color>(
+                                          AlwaysStoppedAnimation<Color>(
                                         _kAccent,
                                       ),
                                     ),
@@ -2886,7 +2954,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                   title,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     color: _kTextPrimary,
                                     fontSize: 13,
                                     fontWeight: FontWeight.w700,
@@ -2903,7 +2971,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           color: hasProgress
-                                              ? _kAccent
+                                              ? _p.accentInk
                                               : _kTextSecondary,
                                           fontSize: 11.5,
                                           fontWeight: hasProgress
@@ -2916,7 +2984,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                                       const SizedBox(width: 6),
                                       Text(
                                         _formatDurationWords(remainingMs),
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           color: _kTextSecondary,
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w600,
@@ -2950,11 +3018,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           height: 16,
           margin: const EdgeInsets.only(right: 8),
           decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [_kAccent, _kAccentCyan],
-            ),
+            color: _kAccent,
             borderRadius: BorderRadius.circular(4),
           ),
         ),
@@ -2963,7 +3027,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
             title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
+            style: TextStyle(
               color: _kTextPrimary,
               fontSize: 16,
               fontWeight: FontWeight.w800,
@@ -2976,14 +3040,13 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             decoration: BoxDecoration(
-              color: _kAccent.withValues(alpha: 0.14),
+              color: _kAccent,
               borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: _kAccent.withValues(alpha: 0.28)),
             ),
             child: Text(
               '$count',
-              style: const TextStyle(
-                color: _kAccent,
+              style: TextStyle(
+                color: _p.accentForeground,
                 fontSize: 11,
                 fontWeight: FontWeight.w800,
               ),
@@ -3004,29 +3067,26 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
       elevation: 0,
       scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
-      iconTheme: const IconThemeData(color: _kTextPrimary),
+      iconTheme: IconThemeData(color: _kTextPrimary),
+      titleSpacing: 4,
       title: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 28,
-            height: 28,
+            width: 30,
+            height: 30,
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [_kGoldAccent, _kAccent],
-              ),
-              borderRadius: BorderRadius.circular(8),
+              color: _kAccent,
+              borderRadius: BorderRadius.circular(9),
             ),
-            child: const Icon(
+            child: Icon(
               Icons.play_arrow_rounded,
-              color: Color(0xFF05120D),
+              color: _p.accentForeground,
               size: 19,
             ),
           ),
           const SizedBox(width: 9),
-          const Flexible(
+          Flexible(
             child: Text(
               'Stream',
               maxLines: 1,
@@ -3034,8 +3094,8 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               style: TextStyle(
                 color: _kTextPrimary,
                 fontSize: 19.5,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.2,
+                fontWeight: FontWeight.w900,
+                letterSpacing: -0.2,
               ),
             ),
           ),
@@ -3044,25 +3104,24 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
       actions: [
         if (_isOwner)
           Padding(
-            padding: const EdgeInsets.only(right: 4),
+            padding: const EdgeInsets.only(right: 2),
             child: InkWell(
               borderRadius: BorderRadius.circular(20),
-              onTap: () {
+              onTap: () async {
                 HapticFeedback.selectionClick();
                 setState(() => _ownerUserPreviewMode = !_ownerUserPreviewMode);
-                _loadInitial();
+                await _loadInitial();
+                if (mounted && _searchController.text.trim().isNotEmpty) {
+                  _onSearchChanged(_searchController.text);
+                }
               },
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
-                  color: _effectiveOwnerMode
-                      ? _kAccent.withValues(alpha: 0.16)
-                      : _kSurfaceLight,
+                  color: _effectiveOwnerMode ? _kAccent : _kSurfaceLight,
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                    color: _effectiveOwnerMode
-                        ? _kAccent.withValues(alpha: 0.45)
-                        : _kCardBorder,
+                    color: _effectiveOwnerMode ? _kAccent : _kCardBorder,
                   ),
                 ),
                 child: Row(
@@ -3072,14 +3131,18 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                       _effectiveOwnerMode
                           ? Icons.shield_rounded
                           : Icons.person_outline_rounded,
-                      color: _effectiveOwnerMode ? _kAccent : _kTextSecondary,
-                      size: 14,
+                      color: _effectiveOwnerMode
+                          ? _p.accentForeground
+                          : _kTextSecondary,
+                      size: 13.5,
                     ),
-                    const SizedBox(width: 5),
+                    const SizedBox(width: 4),
                     Text(
                       _effectiveOwnerMode ? 'Owner' : 'User',
                       style: TextStyle(
-                        color: _effectiveOwnerMode ? _kAccent : _kTextPrimary,
+                        color: _effectiveOwnerMode
+                            ? _p.accentForeground
+                            : _kTextPrimary,
                         fontSize: 11.5,
                         fontWeight: FontWeight.w800,
                       ),
@@ -3093,97 +3156,54 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           listenable: MovieDownloadService.instance,
           builder: (context, _) {
             final activeCount = MovieDownloadService.instance.activeCount;
-            return IconButton(
-              tooltip: 'Downloads',
-              visualDensity: VisualDensity.compact,
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const DownloadsPage()),
-                );
-              },
-              icon: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(
-                    Icons.download_for_offline_rounded,
-                    color: activeCount > 0 ? _kAccent : _kTextSecondary,
-                    size: 21,
-                  ),
-                  if (activeCount > 0)
-                    Positioned(
-                      right: -4,
-                      top: -4,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 1,
-                        ),
-                        decoration: const BoxDecoration(
-                          color: _kAccent,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Text(
-                          '$activeCount',
-                          style: const TextStyle(
-                            color: Color(0xFF04140F),
-                            fontSize: 9,
-                            fontWeight: FontWeight.w900,
+            return Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: IconButton(
+                tooltip: 'Downloads',
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const DownloadsPage()),
+                  );
+                },
+                icon: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(
+                      Icons.download_for_offline_rounded,
+                      color: activeCount > 0 ? _p.accentInk : _kTextSecondary,
+                      size: 20,
+                    ),
+                    if (activeCount > 0)
+                      Positioned(
+                        right: -4,
+                        top: -4,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _kAccent,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Text(
+                            '$activeCount',
+                            style: TextStyle(
+                              color: _p.accentForeground,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             );
           },
-        ),
-        IconButton(
-          tooltip: 'Refresh library',
-          visualDensity: VisualDensity.compact,
-          onPressed: (_loadingFeed || _refreshingFeed) ? null : _loadInitial,
-          icon: Icon(
-            Icons.refresh_rounded,
-            color: (_loadingFeed || _refreshingFeed)
-                ? _kAccent
-                : _kTextSecondary,
-            size: 20,
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(right: 12),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(20),
-            onTap: _openBotInTelegram,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6.5),
-              decoration: BoxDecoration(
-                color: _kSurfaceLight,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: _kCardBorder),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.send_rounded,
-                    color: _kAccentCyan,
-                    size: 14,
-                  ),
-                  SizedBox(width: 5),
-                  Text(
-                    'Bot',
-                    style: TextStyle(
-                      color: _kTextPrimary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
         ),
       ],
     );
@@ -3191,53 +3211,44 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
 
   Widget _buildSearchAndCodeBar(bool isSearchingText) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
       child: Row(
         children: [
           Expanded(
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
-              height: 46,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: BoxDecoration(
-                color: _kInputBg,
-                borderRadius: BorderRadius.circular(15),
+                color: _kSurfaceLight,
+                borderRadius: BorderRadius.circular(24),
                 border: Border.all(
                   color: (_searchFocused || isSearchingText)
-                      ? _kAccent.withValues(alpha: 0.45)
+                      ? _kAccent.withValues(alpha: 0.7)
                       : _kCardBorder,
                 ),
               ),
               child: Row(
                 children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: (_searchFocused || isSearchingText)
-                          ? _kAccent.withValues(alpha: 0.16)
-                          : _kSurfaceLight,
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: Icon(
-                      Icons.search_rounded,
-                      color: (_searchFocused || isSearchingText)
-                          ? _kAccent
-                          : _kTextSecondary,
-                      size: 18,
-                    ),
+                  Icon(
+                    Icons.search_rounded,
+                    color: (_searchFocused || isSearchingText)
+                        ? _p.accentInk
+                        : _kTextSecondary,
+                    size: 19,
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       controller: _searchController,
                       focusNode: _searchFocusNode,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: _kTextPrimary,
                         fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
                       ),
                       onChanged: _onSearchChanged,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         hintText: 'Search movies or files...',
                         hintStyle: TextStyle(
                           color: _kTextSecondary,
@@ -3245,7 +3256,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                         ),
                         border: InputBorder.none,
                         isDense: true,
-                        contentPadding: EdgeInsets.symmetric(vertical: 10),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 10),
                       ),
                     ),
                   ),
@@ -3254,13 +3265,13 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                       tooltip: 'Clear search',
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
+                        minWidth: 28,
+                        minHeight: 28,
                       ),
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.close_rounded,
                         color: _kTextSecondary,
-                        size: 18,
+                        size: 17,
                       ),
                       onPressed: () {
                         _searchController.clear();
@@ -3271,48 +3282,47 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               ),
             ),
           ),
-          const SizedBox(width: 10),
-          InkWell(
-            borderRadius: BorderRadius.circular(15),
-            onTap: _resolvingCode ? null : _showStreamCodeSheet,
-            child: Container(
-              height: 46,
-              padding: const EdgeInsets.symmetric(horizontal: 13),
-              decoration: BoxDecoration(
-                color: _kAccent.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(15),
-                border: Border.all(
-                  color: _kAccent.withValues(alpha: 0.42),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_resolvingCode)
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: _kAccent,
+          const SizedBox(width: 8),
+          Material(
+            color: _kAccent,
+            borderRadius: BorderRadius.circular(24),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(24),
+              onTap: _resolvingCode ? null : _showStreamCodeSheet,
+              child: SizedBox(
+                height: 44,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_resolvingCode)
+                        SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: _p.accentForeground,
+                          ),
+                        )
+                      else
+                        Icon(
+                          Icons.vpn_key_rounded,
+                          color: _p.accentForeground,
+                          size: 16,
+                        ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _resolvingCode ? 'Loading' : 'Code',
+                        style: TextStyle(
+                          color: _p.accentForeground,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
-                    )
-                  else
-                    const Icon(
-                      Icons.vpn_key_rounded,
-                      color: _kAccent,
-                      size: 16,
-                    ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _resolvingCode ? 'Loading' : 'Code',
-                    style: const TextStyle(
-                      color: _kAccent,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                    ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -3358,7 +3368,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.search_off_rounded,
                     color: _kTextSecondary,
                     size: 28,
@@ -3367,14 +3377,14 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                   Text(
                     'No stream files match "${_searchController.text.trim()}".',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: _kTextPrimary,
                       fontSize: 13.5,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'Have a bot stream code? Paste it anytime.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: _kTextSecondary, fontSize: 12),
@@ -3388,7 +3398,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
                           _searchController.clear();
                           _onSearchChanged('');
                         },
-                        child: const Text(
+                        child: Text(
                           'Clear Search',
                           style: TextStyle(
                             color: _kTextSecondary,
@@ -3481,8 +3491,32 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
       return [
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            child: _buildSectionHeader('Stream Library'),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: Shimmer.fromColors(
+              baseColor: _p.shimmerBase,
+              highlightColor: _p.shimmerHighlight,
+              child: Row(
+                children: [
+                  Container(
+                    width: 4,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      color: _kSurfaceLight,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    width: 128,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      color: _kSurfaceLight,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
         SliverToBoxAdapter(
@@ -3502,7 +3536,50 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
           child: _buildContinueWatchStrip(),
         ),
       ),
-      if (_feedError != null)
+      if (!_showBotLibrary) ...[
+        if (_userUploadedVideos.isNotEmpty) ...[
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: _buildSectionHeader(
+                'My Telegram Files',
+                count: _userUploadedVideos.length,
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverGrid(
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 0.82,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (_, idx) => _buildMovieGridCard(
+                  _userUploadedVideos[idx],
+                  canDelete: false,
+                ),
+                childCount: _userUploadedVideos.length,
+              ),
+            ),
+          ),
+          if (_loadingMore)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: _buildShimmerGrid(count: 2),
+              ),
+            ),
+        ] else
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: _buildEmptyState(),
+            ),
+          ),
+      ] else if (_feedError != null)
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -3554,7 +3631,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
             ),
         ],
       ],
-      const SliverToBoxAdapter(child: SizedBox(height: 28)),
+      const SliverToBoxAdapter(child: SizedBox(height: 84)),
     ];
   }
 
@@ -3581,6 +3658,19 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
       child: Scaffold(
         backgroundColor: _kBgColor,
         appBar: _buildAppBar(),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: _openBotInTelegram,
+          tooltip: 'Open Telegram Bot',
+          elevation: 3,
+          backgroundColor: _p.secondary,
+          foregroundColor: _p.secondaryForeground,
+          shape: const StadiumBorder(),
+          icon: const Icon(Icons.send_rounded, size: 17),
+          label: const Text(
+            'Bot',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+          ),
+        ),
         body: ColoredBox(
           color: _kBgColor,
           child: RefreshIndicator(
@@ -3592,7 +3682,7 @@ class _TelegramVideosPageState extends State<TelegramVideosPage> {
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
                 if (_resolvingCode || _refreshingFeed)
-                  const SliverToBoxAdapter(
+                  SliverToBoxAdapter(
                     child: LinearProgressIndicator(
                       minHeight: 2,
                       color: _kAccent,
@@ -3623,20 +3713,21 @@ class _MiniStepRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppPalette.of(context);
     return Row(
       children: [
         Container(
           width: 20,
           height: 20,
           decoration: BoxDecoration(
-            color: _TelegramVideosPageState._kAccent.withValues(alpha: 0.16),
+            color: p.accent.withValues(alpha: 0.16),
             shape: BoxShape.circle,
           ),
           child: Center(
             child: Text(
               step,
-              style: const TextStyle(
-                color: _TelegramVideosPageState._kAccent,
+              style: TextStyle(
+                color: p.accent,
                 fontSize: 11,
                 fontWeight: FontWeight.w800,
               ),
@@ -3647,8 +3738,8 @@ class _MiniStepRow extends StatelessWidget {
         Expanded(
           child: Text(
             text,
-            style: const TextStyle(
-              color: _TelegramVideosPageState._kTextSecondary,
+            style: TextStyle(
+              color: p.textSecondary,
               fontSize: 12,
             ),
           ),
@@ -3676,14 +3767,6 @@ class ContinueWatchResumeSheet extends StatelessWidget {
     this.remainingLabel,
   });
 
-  static const Color _kSheetBg = Color(0xFF121622);
-  static const Color _kSurfaceLight = Color(0xFF171C2A);
-  static const Color _kInputBg = Color(0xFF0D1018);
-  static const Color _kCardBorder = Color(0xFF1E2434);
-  static const Color _kAccent = Color(0xFF00E5A0);
-  static const Color _kTextPrimary = Color(0xFFF5F7FA);
-  static const Color _kTextSecondary = Color(0xFF8E97AB);
-
   final String title;
   final String quality;
   final String clock;
@@ -3699,11 +3782,12 @@ class ContinueWatchResumeSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppPalette.of(context);
     return Container(
-      decoration: const BoxDecoration(
-        color: _kSheetBg,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-        border: Border(top: BorderSide(color: _kCardBorder, width: 1.2)),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        border: Border(top: BorderSide(color: p.border, width: 1.2)),
       ),
       child: SafeArea(
         top: false,
@@ -3718,7 +3802,7 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                   width: 38,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: Colors.white24,
+                    color: p.border,
                     borderRadius: BorderRadius.circular(99),
                   ),
                 ),
@@ -3730,24 +3814,24 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                     width: 32,
                     height: 32,
                     decoration: BoxDecoration(
-                      color: _kAccent.withValues(alpha: 0.14),
+                      color: p.accent.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: _kAccent.withValues(alpha: 0.32),
+                        color: p.accent.withValues(alpha: 0.32),
                       ),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.history_rounded,
-                      color: _kAccent,
+                      color: p.accent,
                       size: 17,
                     ),
                   ),
                   const SizedBox(width: 10),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'Continue Watching?',
                       style: TextStyle(
-                        color: _kTextPrimary,
+                        color: p.textPrimary,
                         fontSize: 16.5,
                         fontWeight: FontWeight.w800,
                       ),
@@ -3761,9 +3845,9 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                       minHeight: 32,
                     ),
                     onPressed: onClose,
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.close_rounded,
-                      color: _kTextSecondary,
+                      color: p.textSecondary,
                       size: 20,
                     ),
                   ),
@@ -3772,17 +3856,19 @@ class ContinueWatchResumeSheet extends StatelessWidget {
               const SizedBox(height: 14),
               Container(
                 decoration: BoxDecoration(
-                  color: _kInputBg,
+                  color: p.surfaceElevated,
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
                     color: hasLastFrame
-                        ? _kAccent.withValues(alpha: 0.42)
-                        : _kCardBorder,
+                        ? p.accent.withValues(alpha: 0.42)
+                        : p.border,
                     width: 1.2,
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.45),
+                      color: Colors.black.withValues(
+                        alpha: p.isLight ? 0.12 : 0.45,
+                      ),
                       blurRadius: 16,
                       offset: const Offset(0, 8),
                     ),
@@ -3831,7 +3917,7 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                                     borderRadius: BorderRadius.circular(99),
                                     border: Border.all(
                                       color: hasLastFrame
-                                          ? _kAccent.withValues(alpha: 0.55)
+                                          ? p.accent.withValues(alpha: 0.55)
                                           : Colors.white24,
                                     ),
                                   ),
@@ -3843,8 +3929,8 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                                         height: 6,
                                         decoration: BoxDecoration(
                                           color: hasLastFrame
-                                              ? _kAccent
-                                              : _kTextSecondary,
+                                              ? p.accent
+                                              : Colors.white70,
                                           shape: BoxShape.circle,
                                         ),
                                       ),
@@ -3854,7 +3940,7 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                                             ? 'Last frame'
                                             : 'Scene preview',
                                         style: const TextStyle(
-                                          color: _kTextPrimary,
+                                          color: Colors.white,
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w700,
                                         ),
@@ -3878,7 +3964,7 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                                 child: Text(
                                   quality,
                                   style: const TextStyle(
-                                    color: _kTextPrimary,
+                                    color: Colors.white,
                                     fontSize: 10,
                                     fontWeight: FontWeight.w800,
                                   ),
@@ -3901,8 +3987,8 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                                           'Stopped at $clock',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: _kAccent,
+                                          style: TextStyle(
+                                            color: p.accent,
                                             fontSize: 12,
                                             fontWeight: FontWeight.w800,
                                           ),
@@ -3914,7 +4000,7 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                                           '$totalClock • ${(fraction * 100).round()}%',
                                           maxLines: 1,
                                           style: const TextStyle(
-                                            color: _kTextPrimary,
+                                            color: Colors.white,
                                             fontSize: 11.5,
                                             fontWeight: FontWeight.w600,
                                           ),
@@ -3930,8 +4016,8 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                                       minHeight: 4,
                                       backgroundColor: Colors.white24,
                                       valueColor:
-                                          const AlwaysStoppedAnimation<Color>(
-                                        _kAccent,
+                                          AlwaysStoppedAnimation<Color>(
+                                        p.accent,
                                       ),
                                     ),
                                   ),
@@ -3948,8 +4034,8 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                   title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _kTextPrimary,
+                  style: TextStyle(
+                    color: p.textPrimary,
                     fontSize: 15.5,
                     fontWeight: FontWeight.w800,
                     height: 1.25,
@@ -3960,8 +4046,8 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                   remainingLabel != null
                       ? '$remainingLabel • Stopped at $clock'
                       : 'Ready to continue from $clock',
-                  style: const TextStyle(
-                    color: _kTextSecondary,
+                  style: TextStyle(
+                    color: p.textSecondary,
                     fontSize: 12,
                     fontWeight: FontWeight.w500,
                   ),
@@ -3973,11 +4059,9 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                       flex: 2,
                       child: OutlinedButton(
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: _kTextPrimary,
-                          backgroundColor: _kSurfaceLight.withValues(
-                            alpha: 0.5,
-                          ),
-                          side: const BorderSide(color: _kCardBorder),
+                          foregroundColor: p.textPrimary,
+                          backgroundColor: p.surfaceElevated,
+                          side: BorderSide(color: p.border),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
                             vertical: 13,
@@ -4002,8 +4086,8 @@ class ContinueWatchResumeSheet extends StatelessWidget {
                       flex: 3,
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: _kAccent,
-                          foregroundColor: const Color(0xFF04140F),
+                          backgroundColor: p.accent,
+                          foregroundColor: p.accentForeground,
                           elevation: 0,
                           shadowColor: Colors.transparent,
                           padding: const EdgeInsets.symmetric(

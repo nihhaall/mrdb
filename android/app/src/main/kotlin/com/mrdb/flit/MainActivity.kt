@@ -40,6 +40,7 @@ class MainActivity : FlutterActivity() {
     private val videoThumbChannelName = "com.mrdb.flit/video_thumbnail"
     private val movieDownloadsChannelName = "com.mrdb.flit/movie_downloads"
     private val movieDownloadsEventsName = "com.mrdb.flit/movie_downloads_events"
+    private val deepLinksChannelName = "com.mrdb.flit/deep_links"
     private val thumbExecutor = Executors.newFixedThreadPool(2)
     @Volatile
     private var playerActive = false
@@ -47,15 +48,18 @@ class MainActivity : FlutterActivity() {
     private var networkSink: EventChannel.EventSink? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var downloadsChannel: MethodChannel? = null
+    private var deepLinksChannel: MethodChannel? = null
     private var downloadEventsSink: EventChannel.EventSink? = null
     private var downloadStateReceiver: BroadcastReceiver? = null
     private var pendingOpenDownloads = false
+    private var pendingDeepLink: String? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private val downloadPermRequestCode = 9412
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         checkOpenDownloadsIntent(intent)
+        captureDeepLinkIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -64,6 +68,20 @@ class MainActivity : FlutterActivity() {
         if (checkOpenDownloadsIntent(intent)) {
             downloadsChannel?.invokeMethod("openDownloads", null)
         }
+        val uriStr = captureDeepLinkIntent(intent)
+        if (uriStr != null) {
+            deepLinksChannel?.invokeMethod("onDeepLink", uriStr)
+        }
+    }
+
+    private fun captureDeepLinkIntent(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        if (data.scheme.equals("mrdb", ignoreCase = true)) {
+            val uriStr = data.toString()
+            pendingDeepLink = uriStr
+            return uriStr
+        }
+        return null
     }
 
     private fun checkOpenDownloadsIntent(intent: Intent?): Boolean {
@@ -186,6 +204,17 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        deepLinksChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, deepLinksChannelName)
+        deepLinksChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInitialDeepLink" -> {
+                    val uri = pendingDeepLink
+                    pendingDeepLink = null
+                    result.success(uri)
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, playerChannelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

@@ -2,6 +2,7 @@ import 'package:amicons/amicons.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/network_service.dart';
 import 'package:mrdb/widgets/image_gallery_viewer.dart';
 import 'package:mrdb/widgets/network_status_widgets.dart';
@@ -337,19 +338,20 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
     final profilePath = person['profile_path'] ?? widget.initialProfilePath;
     final biography = (person['biography']?.toString() ?? '').trim();
     final birthday = person['birthday'];
+    final palette = AppPalette.of(context);
     final deathday = person['deathday'];
     final placeOfBirth = person['place_of_birth']?.toString();
     final knownFor = person['known_for_department']?.toString() ?? 'Acting';
     final age = _calculateAge(birthday, deathday);
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0D0D14),
+      backgroundColor: palette.bg,
       body: CustomScrollView(
         controller: _scrollController,
         slivers: [
           // 1. Sleek Cinematic Actor Hero Header
           SliverAppBar(
-            backgroundColor: const Color(0xFF0D0D14),
+            backgroundColor: palette.bg,
             surfaceTintColor: Colors.transparent,
             pinned: true,
             elevation: 0,
@@ -367,10 +369,10 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                         width: 30,
                         height: 30,
                         fit: BoxFit.cover,
-                        errorWidget: (context, url, error) => const Icon(
+                        errorWidget: (context, url, error) => Icon(
                           Icons.person,
                           size: 20,
-                          color: Colors.white54,
+                          color: palette.textMuted,
                         ),
                       ),
                     ),
@@ -383,8 +385,8 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                       children: [
                         Text(
                           name,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: palette.textPrimary,
                             fontSize: 15,
                             fontWeight: FontWeight.w800,
                           ),
@@ -395,8 +397,8 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                             widget.initialCharacter!.isNotEmpty)
                           Text(
                             widget.initialCharacter!,
-                            style: const TextStyle(
-                              color: Color(0xFF00E5A0),
+                            style: TextStyle(
+                              color: palette.accent,
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
                             ),
@@ -417,7 +419,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                   color: Colors.black.withValues(alpha: 0.5),
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.1),
+                    color: Colors.white.withValues(alpha: 0.15),
                   ),
                 ),
                 child: IconButton(
@@ -443,32 +445,32 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                             fit: BoxFit.cover,
                             alignment: const Alignment(0, -0.4),
                             errorWidget: (context, url, error) => Container(
-                              color: const Color(0xFF14141E),
+                              color: palette.surface,
                             ),
                           )
                         : Container(
-                            color: const Color(0xFF14141E),
-                            child: const Center(
+                            color: palette.surface,
+                            child: Center(
                               child: Icon(
                                 Icons.person,
                                 size: 90,
-                                color: Colors.white24,
+                                color: palette.textMuted,
                               ),
                             ),
                           ),
                   ),
 
-                  // Dark cinematic gradient scrims
+                  // Gradient scrim blending smoothly into page background
                   DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
                         colors: [
-                          Colors.black.withValues(alpha: 0.5),
+                          Colors.black.withValues(alpha: 0.45),
                           Colors.transparent,
-                          const Color(0xFF0D0D14).withValues(alpha: 0.8),
-                          const Color(0xFF0D0D14),
+                          palette.bg.withValues(alpha: 0.86),
+                          palette.bg,
                         ],
                         stops: const [0.0, 0.35, 0.8, 1.0],
                       ),
@@ -486,8 +488,8 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                       children: [
                         Text(
                           name,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: palette.textPrimary,
                             fontSize: 26,
                             fontWeight: FontWeight.w800,
                             letterSpacing: -0.4,
@@ -504,16 +506,16 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                                 vertical: 3,
                               ),
                               decoration: BoxDecoration(
-                                color: const Color(0xFF00E5A0).withValues(alpha: 0.15),
+                                color: palette.accent.withValues(alpha: 0.15),
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(
-                                  color: const Color(0xFF00E5A0).withValues(alpha: 0.35),
+                                  color: palette.accent.withValues(alpha: 0.35),
                                 ),
                               ),
                               child: Text(
                                 knownFor,
-                                style: const TextStyle(
-                                  color: Color(0xFF00E5A0),
+                                style: TextStyle(
+                                  color: palette.accent,
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -526,7 +528,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                                 child: Text(
                                   'as ${widget.initialCharacter!}',
                                   style: TextStyle(
-                                    color: Colors.grey.shade300,
+                                    color: palette.textSecondary,
                                     fontSize: 12.5,
                                     fontStyle: FontStyle.italic,
                                   ),
@@ -572,17 +574,16 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
               child: Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF14141E),
+                  color: palette.surface,
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.06),
-                  ),
+                  border: Border.all(color: palette.border),
                 ),
                 child: Row(
                   children: [
                     // Born / Age
                     Expanded(
                       child: _buildInfoItem(
+                        palette: palette,
                         icon: Icons.cake_rounded,
                         label: deathday != null ? 'Lived' : 'Born',
                         value: birthday != null
@@ -593,12 +594,13 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                     Container(
                       width: 1,
                       height: 38,
-                      color: Colors.white.withValues(alpha: 0.08),
+                      color: palette.divider,
                     ),
                     const SizedBox(width: 12),
                     // Place of Birth
                     Expanded(
                       child: _buildInfoItem(
+                        palette: palette,
                         icon: Icons.location_on_rounded,
                         label: 'Birthplace',
                         value: placeOfBirth != null && placeOfBirth.isNotEmpty
@@ -624,10 +626,10 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Biography',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: palette.textPrimary,
                         fontSize: 17,
                         fontWeight: FontWeight.bold,
                         letterSpacing: -0.2,
@@ -641,18 +643,18 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                       trimCollapsedText: ' Read more',
                       trimExpandedText: '  Show less',
                       style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.78),
+                        color: palette.textSecondary,
                         fontSize: 14,
                         height: 1.6,
                         letterSpacing: 0.2,
                       ),
-                      moreStyle: const TextStyle(
-                        color: Color(0xFF00E5A0),
+                      moreStyle: TextStyle(
+                        color: palette.accent,
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
                       ),
-                      lessStyle: const TextStyle(
-                        color: Color(0xFF00E5A0),
+                      lessStyle: TextStyle(
+                        color: palette.accent,
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
                       ),
@@ -665,7 +667,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
           // 3b. Person HD Photo Gallery
           if (_profileGallery.length > 1)
             SliverToBoxAdapter(
-              child: _buildProfileGallerySection(name.toString()),
+              child: _buildProfileGallerySection(name.toString(), palette),
             ),
 
           // 4. Known For / Filmography Header + Role Filter Tabs
@@ -680,8 +682,8 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                     children: [
                       Text(
                         _roleHeadings[_filmographyTab] ?? 'Filmography',
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: palette.textPrimary,
                           fontSize: 17,
                           fontWeight: FontWeight.bold,
                           letterSpacing: -0.2,
@@ -691,7 +693,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                         Text(
                           '${filmography.length} Movies',
                           style: TextStyle(
-                            color: Colors.grey.shade400,
+                            color: palette.textSecondary,
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                           ),
@@ -713,6 +715,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                           return _buildRoleTabChip(
                             key,
                             '$baseLabel ($count)',
+                            palette,
                           );
                         },
                       ),
@@ -728,7 +731,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 18),
-                child: _buildFilmographyShimmer(),
+                child: _buildFilmographyShimmer(palette),
               ),
             )
           else if (_failureType != NetworkFailureType.none &&
@@ -742,13 +745,13 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
               ),
             )
           else if (filmography.isEmpty)
-            const SliverToBoxAdapter(
+            SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.symmetric(vertical: 36),
+                padding: const EdgeInsets.symmetric(vertical: 36),
                 child: Center(
                   child: Text(
                     'No filmography records found',
-                    style: TextStyle(color: Colors.white54, fontSize: 13.5),
+                    style: TextStyle(color: palette.textMuted, fontSize: 13.5),
                   ),
                 ),
               ),
@@ -808,9 +811,9 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                                     decoration: BoxDecoration(
                                       borderRadius: BorderRadius.circular(13),
                                       border: Border.all(
-                                        color: Colors.white.withValues(alpha: 0.08),
+                                        color: palette.border,
                                       ),
-                                      color: const Color(0xFF161622),
+                                      color: palette.surfaceElevated,
                                     ),
                                     child: ClipRRect(
                                       borderRadius: BorderRadius.circular(12),
@@ -821,22 +824,23 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                                               width: double.infinity,
                                               height: double.infinity,
                                               fit: BoxFit.cover,
-                                              placeholder: (context, url) => Container(
-                                                color: const Color(0xFF161622),
+                                              placeholder: (context, url) =>
+                                                  Container(
+                                                color: palette.surfaceElevated,
                                               ),
                                               errorWidget: (context, url, error) =>
-                                                  const Center(
+                                                  Center(
                                                 child: Icon(
                                                   Icons.movie_outlined,
-                                                  color: Colors.white24,
+                                                  color: palette.textMuted,
                                                   size: 28,
                                                 ),
                                               ),
                                             )
-                                          : const Center(
+                                          : Center(
                                               child: Icon(
                                                 Icons.movie_outlined,
-                                                color: Colors.white24,
+                                                color: palette.textMuted,
                                                 size: 28,
                                               ),
                                             ),
@@ -884,8 +888,8 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                           const SizedBox(height: 6),
                           Text(
                             title,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: palette.textPrimary,
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
                             ),
@@ -896,7 +900,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                             Text(
                               character,
                               style: TextStyle(
-                                color: Colors.grey.shade400,
+                                color: palette.textSecondary,
                                 fontSize: 10.5,
                               ),
                               maxLines: 1,
@@ -906,7 +910,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                             Text(
                               year,
                               style: TextStyle(
-                                color: Colors.grey.shade500,
+                                color: palette.textMuted,
                                 fontSize: 10.5,
                               ),
                             ),
@@ -953,7 +957,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
       'website': (
         label: 'Website',
         icon: Icons.language_rounded,
-        color: const Color(0xFF00E5A0),
+        color: AppPalette.of(context).accentInk,
       ),
     };
 
@@ -971,7 +975,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                 (
                   label: entry.key,
                   icon: Icons.link_rounded,
-                  color: const Color(0xFF00E5A0),
+                  color: AppPalette.of(context).accentInk,
                 );
             return InkWell(
               borderRadius: BorderRadius.circular(18),
@@ -1006,7 +1010,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
     );
   }
 
-  Widget _buildProfileGallerySection(String personName) {
+  Widget _buildProfileGallerySection(String personName, AppPalette palette) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(0, 0, 0, 22),
       child: Column(
@@ -1017,10 +1021,10 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
+                Text(
                   'Photos',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: palette.textPrimary,
                     fontSize: 17,
                     fontWeight: FontWeight.bold,
                     letterSpacing: -0.2,
@@ -1029,7 +1033,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                 Text(
                   '${_profileGallery.length} Photos',
                   style: TextStyle(
-                    color: Colors.grey.shade400,
+                    color: palette.textSecondary,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1069,9 +1073,9 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.1),
+                          color: palette.border,
                         ),
-                        color: const Color(0xFF14141E),
+                        color: palette.surface,
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(11),
@@ -1079,9 +1083,9 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                           imageUrl: '${AppConstants.baseImageUrl}$path',
                           fit: BoxFit.cover,
                           placeholder: (_, _) =>
-                              Container(color: const Color(0xFF161824)),
-                          errorWidget: (_, _, _) => const Center(
-                            child: Icon(Icons.person, color: Colors.white24),
+                              Container(color: palette.surfaceElevated),
+                          errorWidget: (_, _, _) => Center(
+                            child: Icon(Icons.person, color: palette.textMuted),
                           ),
                         ),
                       ),
@@ -1096,7 +1100,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
     );
   }
 
-  Widget _buildRoleTabChip(String key, String label) {
+  Widget _buildRoleTabChip(String key, String label, AppPalette palette) {
     final isSelected = _filmographyTab == key;
     return InkWell(
       borderRadius: BorderRadius.circular(16),
@@ -1112,19 +1116,17 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: isSelected
-              ? const Color(0xFF00E5A0).withValues(alpha: 0.16)
-              : const Color(0xFF14141E),
+              ? palette.accent.withValues(alpha: 0.16)
+              : palette.surface,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: isSelected
-                ? const Color(0xFF00E5A0)
-                : Colors.white.withValues(alpha: 0.08),
+            color: isSelected ? palette.accent : palette.border,
           ),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: isSelected ? const Color(0xFF00E5A0) : Colors.white70,
+            color: isSelected ? palette.accent : palette.textSecondary,
             fontSize: 12,
             fontWeight: FontWeight.w700,
           ),
@@ -1134,6 +1136,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
   }
 
   Widget _buildInfoItem({
+    required AppPalette palette,
     required IconData icon,
     required String label,
     required String value,
@@ -1143,10 +1146,10 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
         Container(
           padding: const EdgeInsets.all(7),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.05),
+            color: palette.surfaceElevated,
             borderRadius: BorderRadius.circular(9),
           ),
-          child: Icon(icon, color: const Color(0xFF00E5A0), size: 16),
+          child: Icon(icon, color: palette.accent, size: 16),
         ),
         const SizedBox(width: 9),
         Expanded(
@@ -1156,13 +1159,13 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
             children: [
               Text(
                 label,
-                style: TextStyle(color: Colors.grey.shade400, fontSize: 10.5),
+                style: TextStyle(color: palette.textSecondary, fontSize: 10.5),
               ),
               const SizedBox(height: 2),
               Text(
                 value,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: palette.textPrimary,
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
                 ),
@@ -1176,10 +1179,10 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
     );
   }
 
-  Widget _buildFilmographyShimmer() {
+  Widget _buildFilmographyShimmer(AppPalette palette) {
     return Shimmer.fromColors(
-      baseColor: const Color(0xFF161622),
-      highlightColor: const Color(0xFF252538),
+      baseColor: palette.shimmerBase,
+      highlightColor: palette.shimmerHighlight,
       child: GridView.builder(
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
@@ -1197,7 +1200,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
               Expanded(
                 child: Container(
                   decoration: BoxDecoration(
-                    color: const Color(0xFF161622),
+                    color: palette.surface,
                     borderRadius: BorderRadius.circular(13),
                   ),
                 ),
@@ -1207,7 +1210,7 @@ class _ActorPreviewPageState extends State<ActorPreviewPage> {
                 height: 12,
                 width: 70,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF161622),
+                  color: palette.surface,
                   borderRadius: BorderRadius.circular(4),
                 ),
               ),

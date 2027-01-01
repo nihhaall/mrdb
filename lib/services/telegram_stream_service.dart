@@ -729,6 +729,8 @@ class TelegramStreamService {
     );
   }
 
+  Future<List<String>> candidateBaseUrls() => _candidateBaseUrls();
+
   Future<List<String>> _candidateBaseUrls() async {
     final primary = await resolveBaseUrl();
     final urls = <String>[
@@ -809,6 +811,99 @@ class TelegramStreamService {
       final classified = await NetworkService.instance.classifyError(e);
       return TelegramCodeLookupResult(errorMessage: classified.message);
     }
+  }
+
+  /// Fetches only the video files uploaded on Telegram by the currently
+  /// authenticated user (`telegramUserId`), never exposing the global catalog.
+  Future<TelegramVideosResult> fetchUserUploadedVideos({
+    required int telegramUserId,
+    required String authToken,
+    String? query,
+    int limit = 20,
+    int offset = 0,
+  }) async {
+    if (telegramUserId <= 0 || authToken.trim().isEmpty) {
+      return const TelegramVideosResult(
+        videos: [],
+        baseUrl: '',
+        serverFeedSupported: false,
+      );
+    }
+
+    final hasNet = await NetworkService.instance.hasInternet();
+    if (!hasNet) {
+      return const TelegramVideosResult(
+        videos: [],
+        baseUrl: '',
+        serverFeedSupported: true,
+        errorMessage: 'No internet connection.',
+      );
+    }
+
+    final candidates = await _candidateBaseUrls();
+    for (final baseUrl in candidates) {
+      final qp = <String, String>{
+        'tg_user_id': '$telegramUserId',
+        'limit': '$limit',
+        if (offset > 0) 'offset': '$offset',
+        if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+      };
+      final headers = <String, String>{
+        'X-Telegram-Auth': authToken.trim(),
+      };
+
+      for (final path in const ['/api/my-videos', '/api/videos']) {
+        try {
+          final uri = Uri.parse('$baseUrl$path').replace(
+            queryParameters: path == '/api/videos'
+                ? {...qp, 'uploader_tg_id': '$telegramUserId'}
+                : qp,
+          );
+          final res = await NetworkService.instance.client
+              .get(uri, headers: headers)
+              .timeout(const Duration(seconds: 6));
+          if (res.statusCode == 404 || res.statusCode == 405) continue;
+          if (res.statusCode == 200) {
+            final decoded = jsonDecode(res.body);
+            if (decoded is Map<String, dynamic> && decoded['videos'] is List) {
+              // On /api/videos, require explicit user_scoped: true so an older
+              // server that ignores uploader_tg_id never leaks all movies.
+              if (path == '/api/videos' && decoded['user_scoped'] != true) {
+                continue;
+              }
+              final parsed = (decoded['videos'] as List)
+                  .whereType<Map>()
+                  .map(
+                    (e) => TelegramVideoItem.fromJson(
+                      Map<String, dynamic>.from(e),
+                      fallbackBaseUrl: baseUrl,
+                    ),
+                  )
+                  .where((v) => v.streamUrl.isNotEmpty)
+                  .toList();
+              final rawCount = parsed.length;
+              final hasMore =
+                  (decoded['has_more'] as bool?) ?? (rawCount >= limit);
+              final totalCount = (decoded['total'] as num?)?.toInt();
+              return TelegramVideosResult(
+                videos: dedupeVideos(parsed),
+                baseUrl: baseUrl,
+                serverFeedSupported: true,
+                hasMore: hasMore,
+                rawCount: rawCount,
+                totalCount: totalCount,
+              );
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    return const TelegramVideosResult(
+      videos: [],
+      baseUrl: '',
+      serverFeedSupported: false,
+    );
   }
 
   Future<TelegramVideosResult> fetchBotVideos({
@@ -2195,23 +2290,68 @@ class TelegramStreamService {
   }
 
   static const String _ownerAdminKey = 'mrdb-owner-admin';
+  static const String _prefOwnerKey = 'mrdb_owner_admin_key_v1';
 
   Map<String, String> get _ownerHeaders => const {
     'X-Owner-Key': _ownerAdminKey,
     'Content-Type': 'application/json',
   };
 
+  Future<String> getEffectiveOwnerAdminKey() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final local = prefs.getString(_prefOwnerKey)?.trim() ?? '';
+      if (local.isNotEmpty) return local;
+    } catch (_) {}
+
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('app_config')
+          .doc('keys')
+          .get()
+          .timeout(const Duration(seconds: 2));
+      if (doc.exists) {
+        final remote = doc.data()?['ownerAdminKey']?.toString().trim() ?? '';
+        if (remote.isNotEmpty) return remote;
+      }
+    } catch (_) {}
+
+    return _ownerAdminKey;
+  }
+
+  Future<void> saveOwnerAdminKey(String? rawKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    final trimmed = rawKey?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      await prefs.remove(_prefOwnerKey);
+    } else {
+      await prefs.setString(_prefOwnerKey, trimmed);
+    }
+  }
+
+  Future<Map<String, String>> _resolveOwnerHeaders() async {
+    final key = await getEffectiveOwnerAdminKey();
+    return {
+      'X-Owner-Key': key,
+      'Content-Type': 'application/json',
+    };
+  }
+
   Future<BotAdminStats?> fetchBotAdminStats() async {
+    final headers = await _resolveOwnerHeaders();
     for (final baseUrl in await _candidateBaseUrls()) {
       try {
         final res = await NetworkService.instance.client
-            .get(Uri.parse('$baseUrl/api/admin/stats'), headers: _ownerHeaders)
+            .get(Uri.parse('$baseUrl/api/admin/stats'), headers: headers)
             .timeout(const Duration(seconds: 6));
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
           if (data is Map && data['ok'] == true) {
             return BotAdminStats.fromJson(Map<String, dynamic>.from(data));
           }
+        }
+        if (res.statusCode == 401 || res.statusCode == 403) {
+          return null;
         }
       } catch (_) {}
     }
@@ -2223,6 +2363,8 @@ class TelegramStreamService {
     int limit = 30,
     int offset = 0,
   }) async {
+    final headers = await _resolveOwnerHeaders();
+    String? lastError;
     for (final baseUrl in await _candidateBaseUrls()) {
       try {
         final qp = <String, String>{
@@ -2232,7 +2374,7 @@ class TelegramStreamService {
         };
         final uri = Uri.parse('$baseUrl/api/admin/users').replace(queryParameters: qp);
         final res = await NetworkService.instance.client
-            .get(uri, headers: _ownerHeaders)
+            .get(uri, headers: headers)
             .timeout(const Duration(seconds: 7));
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
@@ -2248,26 +2390,36 @@ class TelegramStreamService {
             );
           }
         }
+        if (res.statusCode == 401 || res.statusCode == 403) {
+          return const BotUsersResult(
+            users: [],
+            totalUsers: 0,
+            hasMore: false,
+            errorMessage: 'Unauthorized (owner key mismatch).',
+          );
+        }
+        lastError = 'Bot admin API returned HTTP ${res.statusCode}.';
       } catch (_) {}
     }
-    return const BotUsersResult(
-      users: [],
+    return BotUsersResult(
+      users: const [],
       totalUsers: 0,
       hasMore: false,
-      errorMessage: 'Could not reach bot admin API.',
+      errorMessage: lastError ?? 'Could not reach bot admin API.',
     );
   }
 
   Future<bool> setBotUserBanned(int userId, {required bool ban}) async {
+    final headers = await _resolveOwnerHeaders();
     for (final baseUrl in await _candidateBaseUrls()) {
       try {
         final uri = Uri.parse('$baseUrl/api/admin/users/$userId/ban');
         final res = ban
             ? await NetworkService.instance.client
-                .post(uri, headers: _ownerHeaders)
+                .post(uri, headers: headers)
                 .timeout(const Duration(seconds: 6))
             : await NetworkService.instance.client
-                .delete(uri, headers: _ownerHeaders)
+                .delete(uri, headers: headers)
                 .timeout(const Duration(seconds: 6));
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
@@ -2287,6 +2439,7 @@ class TelegramStreamService {
     if (trimmed.isEmpty) {
       return const BotBroadcastResult(ok: false, error: 'Message cannot be empty');
     }
+    final headers = await _resolveOwnerHeaders();
     final payload = <String, dynamic>{
       'message': trimmed,
       'parse_mode': parseMode,
@@ -2298,7 +2451,7 @@ class TelegramStreamService {
         final res = await NetworkService.instance.client
             .post(
               Uri.parse('$baseUrl/api/admin/broadcast'),
-              headers: _ownerHeaders,
+              headers: headers,
               body: jsonEncode(payload),
             )
             .timeout(const Duration(seconds: 8));
@@ -2326,10 +2479,11 @@ class TelegramStreamService {
     String jobId,
   ) async {
     try {
+      final headers = await _resolveOwnerHeaders();
       final res = await NetworkService.instance.client
           .get(
             Uri.parse('$baseUrl/api/admin/broadcast/${Uri.encodeComponent(jobId)}'),
-            headers: _ownerHeaders,
+            headers: headers,
           )
           .timeout(const Duration(seconds: 5));
       if (res.statusCode == 200) {

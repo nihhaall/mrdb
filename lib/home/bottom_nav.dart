@@ -7,6 +7,7 @@ import 'package:mrdb/home/navs/about.dart';
 import 'package:mrdb/home/navs/fav.dart';
 import 'package:mrdb/home/navs/first_page/home_page.dart';
 import 'package:mrdb/main.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/app_update_service.dart';
 import 'package:mrdb/services/movie_download_service.dart';
 import 'package:mrdb/services/release_notification_service.dart';
@@ -53,10 +54,6 @@ class _MainScreenState extends ConsumerState<MainScreen> {
     }
   }
 
-  static const Color _kAccent = Color(0xFF00E5A0);
-  static const Color _kUpcomingAccent = Color(0xFFFF9F1C);
-  static const Color _kNavBg = Color(0xFF13161F);
-
   bool _showHomePopup = false;
 
   final List<Map<String, dynamic>> _navItems = [
@@ -71,20 +68,21 @@ class _MainScreenState extends ConsumerState<MainScreen> {
       'activeIcon': Amicons.iconly_heart_fill,
     },
     {
-      'label': 'About',
-      'icon': Amicons.lucide_info,
-      'activeIcon': Amicons.lucide_info,
+      'label': 'Account',
+      'icon': Icons.person_outline_rounded,
+      'activeIcon': Icons.person_rounded,
     },
   ];
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final currentInd = ref.watch(currentIndexProvider);
     final releaseCategory = ref.watch(homeReleaseCategoryProvider);
     final isUpcoming = releaseCategory == HomeReleaseCategory.upcoming;
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: palette.bg,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -134,7 +132,10 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                           ? Padding(
                               key: const ValueKey('home_satellite_open'),
                               padding: const EdgeInsets.only(bottom: 10),
-                              child: _buildSatellitePopup(releaseCategory),
+                              child: _buildSatellitePopup(
+                                releaseCategory,
+                                palette,
+                              ),
                             )
                           : const SizedBox.shrink(
                               key: ValueKey('home_satellite_closed'),
@@ -149,27 +150,33 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                         vertical: 6,
                       ),
                       decoration: BoxDecoration(
-                        color: _kNavBg.withValues(alpha: 0.94),
+                        color: palette.navBg.withValues(
+                          alpha: palette.isLight ? 0.97 : 0.94,
+                        ),
                         borderRadius: BorderRadius.circular(32),
                         border: Border.all(
                           color: (currentInd == 0 && isUpcoming
-                                  ? _kUpcomingAccent
-                                  : _kAccent)
-                              .withValues(alpha: 0.4),
+                                  ? palette.upcomingAccent
+                                  : palette.accent)
+                              .withValues(alpha: palette.isLight ? 0.35 : 0.4),
                           width: 1.2,
                         ),
                         boxShadow: [
                           BoxShadow(
                             color: (currentInd == 0 && isUpcoming
-                                    ? _kUpcomingAccent
-                                    : _kAccent)
-                                .withValues(alpha: 0.16),
+                                    ? palette.upcomingAccent
+                                    : palette.accent)
+                                .withValues(
+                                  alpha: palette.isLight ? 0.12 : 0.16,
+                                ),
                             blurRadius: 18,
                             spreadRadius: 1,
                             offset: const Offset(0, 2),
                           ),
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.75),
+                            color: Colors.black.withValues(
+                              alpha: palette.isLight ? 0.12 : 0.75,
+                            ),
                             blurRadius: 26,
                             spreadRadius: 2,
                             offset: const Offset(0, 8),
@@ -187,8 +194,8 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                           // Dynamic styling for Home button based on Released vs Upcoming
                           final Color activeColor =
                               (isHomeItem && isUpcoming)
-                                  ? _kUpcomingAccent
-                                  : _kAccent;
+                                  ? palette.upcomingAccent
+                                  : palette.accent;
                           final String activeLabel = isHomeItem
                               ? (isUpcoming ? 'Upcoming' : 'Home')
                               : (item['label'] as String);
@@ -239,15 +246,9 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                                 ),
                                 decoration: BoxDecoration(
                                   color: isSelected
-                                      ? activeColor.withValues(alpha: 0.18)
+                                      ? activeColor
                                       : Colors.transparent,
                                   borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: isSelected
-                                        ? activeColor.withValues(alpha: 0.5)
-                                        : Colors.transparent,
-                                    width: 1,
-                                  ),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -268,8 +269,8 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                                                   ? activeIcon
                                                   : item['icon'],
                                               color: isSelected
-                                                  ? activeColor
-                                                  : Colors.white38,
+                                                  ? Colors.black
+                                                  : palette.textMuted,
                                               size: 20,
                                             ),
                                             if (showDot)
@@ -279,8 +280,8 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                                                 child: Container(
                                                   width: 7,
                                                   height: 7,
-                                                  decoration: const BoxDecoration(
-                                                    color: _kAccent,
+                                                  decoration: BoxDecoration(
+                                                    color: palette.accent,
                                                     shape: BoxShape.circle,
                                                   ),
                                                 ),
@@ -293,10 +294,10 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                                       const SizedBox(width: 6),
                                       Text(
                                         activeLabel,
-                                        style: TextStyle(
-                                          color: activeColor,
+                                        style: const TextStyle(
+                                          color: Colors.black,
                                           fontSize: 12.5,
-                                          fontWeight: FontWeight.w700,
+                                          fontWeight: FontWeight.w800,
                                           letterSpacing: 0.2,
                                         ),
                                       ),
@@ -307,8 +308,8 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                                           _showHomePopup
                                               ? Icons.keyboard_arrow_down_rounded
                                               : Icons.unfold_more_rounded,
-                                          color: activeColor.withValues(
-                                            alpha: 0.8,
+                                          color: Colors.black.withValues(
+                                            alpha: 0.75,
                                           ),
                                           size: 14,
                                         ),
@@ -337,7 +338,10 @@ class _MainScreenState extends ConsumerState<MainScreen> {
   }
 
   // ── Floating Satellite Bubble anchored right above Home Button ─────────────
-  Widget _buildSatellitePopup(HomeReleaseCategory currentCategory) {
+  Widget _buildSatellitePopup(
+    HomeReleaseCategory currentCategory,
+    AppPalette palette,
+  ) {
     final isReleased = currentCategory == HomeReleaseCategory.nowReleased;
     final isUpcoming = currentCategory == HomeReleaseCategory.upcoming;
 
@@ -346,24 +350,22 @@ class _MainScreenState extends ConsumerState<MainScreen> {
       curve: Curves.easeOutCubic,
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
       decoration: BoxDecoration(
-        color: const Color(0xFF161922).withValues(alpha: 0.96),
+        color: palette.navBg.withValues(alpha: 0.97),
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: (isUpcoming ? _kUpcomingAccent : _kAccent).withValues(
-            alpha: 0.45,
-          ),
+          color: (isUpcoming ? palette.upcomingAccent : palette.accent)
+              .withValues(alpha: 0.45),
           width: 1.2,
         ),
         boxShadow: [
           BoxShadow(
-            color: (isUpcoming ? _kUpcomingAccent : _kAccent).withValues(
-              alpha: 0.2,
-            ),
+            color: (isUpcoming ? palette.upcomingAccent : palette.accent)
+                .withValues(alpha: palette.isLight ? 0.14 : 0.2),
             blurRadius: 16,
             offset: const Offset(0, 4),
           ),
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.65),
+            color: Colors.black.withValues(alpha: palette.isLight ? 0.12 : 0.65),
             blurRadius: 20,
             offset: const Offset(0, 8),
           ),
@@ -388,14 +390,8 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                 vertical: 7.5,
               ),
               decoration: BoxDecoration(
-                color: isReleased
-                    ? _kAccent.withValues(alpha: 0.2)
-                    : Colors.transparent,
+                color: isReleased ? palette.accent : Colors.transparent,
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: isReleased ? _kAccent : Colors.transparent,
-                  width: 1,
-                ),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -404,7 +400,7 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                     width: 6.5,
                     height: 6.5,
                     decoration: BoxDecoration(
-                      color: isReleased ? _kAccent : Colors.white38,
+                      color: isReleased ? Colors.black : palette.textMuted,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -412,9 +408,9 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                   Text(
                     'Now Released',
                     style: TextStyle(
-                      color: isReleased ? _kAccent : Colors.white70,
+                      color: isReleased ? Colors.black : palette.textSecondary,
                       fontSize: 12,
-                      fontWeight: isReleased ? FontWeight.bold : FontWeight.w500,
+                      fontWeight: isReleased ? FontWeight.w800 : FontWeight.w500,
                     ),
                   ),
                 ],
@@ -440,14 +436,8 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                 vertical: 7.5,
               ),
               decoration: BoxDecoration(
-                color: isUpcoming
-                    ? _kUpcomingAccent.withValues(alpha: 0.2)
-                    : Colors.transparent,
+                color: isUpcoming ? palette.upcomingAccent : Colors.transparent,
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: isUpcoming ? _kUpcomingAccent : Colors.transparent,
-                  width: 1,
-                ),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -455,15 +445,15 @@ class _MainScreenState extends ConsumerState<MainScreen> {
                   Icon(
                     Icons.hourglass_top_rounded,
                     size: 13,
-                    color: isUpcoming ? _kUpcomingAccent : Colors.white38,
+                    color: isUpcoming ? Colors.black : palette.textMuted,
                   ),
                   const SizedBox(width: 6),
                   Text(
                     'Upcoming',
                     style: TextStyle(
-                      color: isUpcoming ? _kUpcomingAccent : Colors.white70,
+                      color: isUpcoming ? Colors.black : palette.textSecondary,
                       fontSize: 12,
-                      fontWeight: isUpcoming ? FontWeight.bold : FontWeight.w500,
+                      fontWeight: isUpcoming ? FontWeight.w800 : FontWeight.w500,
                     ),
                   ),
                 ],

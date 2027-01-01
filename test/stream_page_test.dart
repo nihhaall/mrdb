@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mrdb/home/navs/owner/telegram_videos_page.dart';
+import 'package:mrdb/services/telegram_auth_service.dart';
 import 'package:mrdb/services/telegram_stream_service.dart';
 import 'package:mrdb/services/video_frame_thumbnail_service.dart';
 import 'package:mrdb/widgets/mkv_stream_player_page.dart';
@@ -347,7 +348,16 @@ void main() {
   testWidgets(
     'TelegramVideosPage shows Owner/User mode toggle in AppBar for owners',
     (tester) async {
-      SharedPreferences.setMockInitialValues({'is_owner': true});
+      SharedPreferences.setMockInitialValues({});
+      await TelegramAuthService.instance.saveSession(
+        TelegramUserSession(
+          telegramUserId: 999001,
+          authToken: 'owner_tok',
+          username: 'owner_user',
+          isOwner: true,
+          connectedAt: DateTime(2026, 12, 29),
+        ),
+      );
 
       await tester.pumpWidget(
         const MaterialApp(
@@ -360,13 +370,15 @@ void main() {
       await tester.tap(find.text('Owner'));
       await tester.pumpAndSettle();
       expect(find.text('User'), findsOneWidget);
+      await TelegramAuthService.instance.disconnect();
     },
   );
 
   testWidgets(
     'Stream card shows info button only for collection-linked movies and opens animated dialog with View Profile',
     (tester) async {
-      SharedPreferences.setMockInitialValues({'is_owner': false});
+      SharedPreferences.setMockInitialValues({});
+      await TelegramAuthService.instance.disconnect();
 
       const items = [
         TelegramVideoItem(
@@ -427,6 +439,56 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('View Profile'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'User mode hides Stream Library all-movies list and only shows/searches code-played movies',
+    (tester) async {
+      await TelegramAuthService.instance.disconnect();
+      SharedPreferences.setMockInitialValues({
+        'telegram_saved_stream_items': jsonEncode([
+          {
+            'msg_id': 77,
+            'hash': 'code77',
+            'stream_code': 'MRDB-77-CODE77',
+            'title': 'Vikram.2022.1080p.mkv',
+            'file_name': 'Vikram.2022.1080p.mkv',
+            'file_size': 1500000000,
+            'mime_type': 'video/x-matroska',
+            'stream_url': 'https://example.com/77/Vikram.2022.1080p.mkv?hash=code77',
+          },
+        ]),
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: TelegramVideosPage(),
+        ),
+      );
+      await tester.pumpAndSettle(const Duration(seconds: 2));
+
+      // All-movies Stream Library section and server error banner are hidden in User mode
+      expect(find.text('Stream Library'), findsNothing);
+      expect(find.text('Retry'), findsNothing);
+
+      // Only the code-played movie and code-entry instructions appear
+      expect(find.text('Continue Watching'), findsOneWidget);
+      expect(find.text('Vikram 2022 1080p'), findsOneWidget);
+      expect(find.text('Enter Code'), findsOneWidget);
+
+      // Searching filters only the user's code-played movies locally
+      await tester.enterText(find.byType(TextField), 'Vikram');
+      await tester.pump();
+      expect(find.text('Ready to Stream'), findsOneWidget);
+      expect(find.text('Vikram 2022 1080p'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'NonExistentMovie');
+      await tester.pump();
+      expect(
+        find.text('No stream files match "NonExistentMovie".'),
+        findsOneWidget,
+      );
     },
   );
 }

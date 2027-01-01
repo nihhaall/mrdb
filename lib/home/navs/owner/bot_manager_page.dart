@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mrdb/main.dart';
+import 'package:mrdb/services/app_theme_service.dart';
 import 'package:mrdb/services/telegram_stream_service.dart';
 
 class _BroadcastButtonDraft {
@@ -24,13 +25,14 @@ class BotManagerPage extends StatefulWidget {
 
 class _BotManagerPageState extends State<BotManagerPage>
     with SingleTickerProviderStateMixin {
-  static const Color _kBgColor = Color(0xFF0D0D14);
-  static const Color _kCardBg = Color(0xFF1A1E2B);
-  static const Color _kInputBg = Color(0xFF1E2434);
-  static const Color _kCardBorder = Color(0xFF313950);
-  static const Color _kAccent = Color(0xFF00E5A0);
-  static const Color _kTextPrimary = Color(0xFFF3F6FA);
-  static const Color _kTextSecondary = Color(0xFFA3AEBF);
+  AppPalette get _p => AppPalette.of(context);
+  Color get _kBgColor => _p.bg;
+  Color get _kCardBg => _p.surface;
+  Color get _kInputBg => _p.surfaceElevated;
+  Color get _kCardBorder => _p.border;
+  Color get _kAccent => _p.accent;
+  Color get _kTextPrimary => _p.textPrimary;
+  Color get _kTextSecondary => _p.textSecondary;
 
   late final TabController _tabController;
   final TextEditingController _searchController = TextEditingController();
@@ -152,6 +154,20 @@ class _BotManagerPageState extends State<BotManagerPage>
     });
   }
 
+  Future<void> _showOwnerKeyDialog() async {
+    final currentKey =
+        await TelegramStreamService.instance.getEffectiveOwnerAdminKey();
+    if (!mounted) return;
+    final nextKey = await showDialog<String>(
+      context: context,
+      builder: (_) => _OwnerKeyDialog(initialKey: currentKey),
+    );
+    if (nextKey != null && mounted) {
+      await TelegramStreamService.instance.saveOwnerAdminKey(nextKey);
+      _loadAll();
+    }
+  }
+
   Future<void> _toggleBan(BotUserItem user) async {
     final nextBan = !user.isBanned;
     final confirmed = await showDialog<bool>(
@@ -160,11 +176,11 @@ class _BotManagerPageState extends State<BotManagerPage>
         backgroundColor: _kCardBg,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: _kCardBorder),
+          side: BorderSide(color: _kCardBorder),
         ),
         title: Text(
           nextBan ? 'Ban Bot User?' : 'Unban Bot User?',
-          style: const TextStyle(
+          style: TextStyle(
             color: _kTextPrimary,
             fontSize: 16,
             fontWeight: FontWeight.w800,
@@ -174,12 +190,12 @@ class _BotManagerPageState extends State<BotManagerPage>
           nextBan
               ? 'User ${user.id} will be blocked from using the bot.'
               : 'User ${user.id} will regain access to the bot.',
-          style: const TextStyle(color: _kTextSecondary, fontSize: 13.5),
+          style: TextStyle(color: _kTextSecondary, fontSize: 13.5),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text(
+            child: Text(
               'Cancel',
               style: TextStyle(color: _kTextSecondary),
             ),
@@ -187,7 +203,7 @@ class _BotManagerPageState extends State<BotManagerPage>
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: nextBan ? const Color(0xFFE5534B) : _kAccent,
-              foregroundColor: nextBan ? Colors.white : Colors.black,
+              foregroundColor: nextBan ? Colors.white : _p.accentForeground,
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
@@ -342,9 +358,9 @@ class _BotManagerPageState extends State<BotManagerPage>
         backgroundColor: _kCardBg,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: _kCardBorder),
+          side: BorderSide(color: _kCardBorder),
         ),
-        title: const Text(
+        title: Text(
           'Send Broadcast?',
           style: TextStyle(
             color: _kTextPrimary,
@@ -354,12 +370,12 @@ class _BotManagerPageState extends State<BotManagerPage>
         ),
         content: Text(
           'This will send your message$btnSummary to ${_stats?.totalUsers ?? 'all'} bot users.',
-          style: const TextStyle(color: _kTextSecondary, fontSize: 13.5),
+          style: TextStyle(color: _kTextSecondary, fontSize: 13.5),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text(
+            child: Text(
               'Cancel',
               style: TextStyle(color: _kTextSecondary),
             ),
@@ -367,7 +383,7 @@ class _BotManagerPageState extends State<BotManagerPage>
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: _kAccent,
-              foregroundColor: Colors.black,
+              foregroundColor: _p.accentForeground,
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
@@ -464,7 +480,7 @@ class _BotManagerPageState extends State<BotManagerPage>
             const SizedBox(height: 2),
             Text(
               label,
-              style: const TextStyle(
+              style: TextStyle(
                 color: _kTextSecondary,
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
@@ -478,8 +494,8 @@ class _BotManagerPageState extends State<BotManagerPage>
 
   Widget _buildStatsHeader() {
     if (_loadingStats) {
-      return const Padding(
-        padding: EdgeInsets.fromLTRB(16, 10, 16, 6),
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
         child: LinearProgressIndicator(
           minHeight: 2,
           color: _kAccent,
@@ -503,12 +519,12 @@ class _BotManagerPageState extends State<BotManagerPage>
           children: [
             Row(
               children: [
-                const Icon(Icons.smart_toy_rounded, color: _kAccent, size: 17),
+                Icon(Icons.smart_toy_rounded, color: _kAccent, size: 17),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
                     s.telegramBot.isNotEmpty ? s.telegramBot : 'Bot Server',
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: _kTextPrimary,
                       fontSize: 13.5,
                       fontWeight: FontWeight.w800,
@@ -517,7 +533,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                 ),
                 Text(
                   'Uptime ${s.uptime}',
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: _kTextSecondary,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
@@ -561,9 +577,9 @@ class _BotManagerPageState extends State<BotManagerPage>
               ),
               child: TextField(
                 controller: _searchController,
-                style: const TextStyle(color: _kTextPrimary, fontSize: 13.5),
+                style: TextStyle(color: _kTextPrimary, fontSize: 13.5),
                 onChanged: _onSearchChanged,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   hintText: 'Search by name, @username, or ID...',
                   hintStyle: TextStyle(color: _kTextSecondary),
                   border: InputBorder.none,
@@ -574,16 +590,87 @@ class _BotManagerPageState extends State<BotManagerPage>
           ),
           Expanded(
             child: _loadingUsers
-                ? const Center(child: CircularProgressIndicator(color: _kAccent))
+                ? Center(child: CircularProgressIndicator(color: _kAccent))
                 : _usersError != null
                 ? Center(
-                    child: Text(
-                      _usersError!,
-                      style: const TextStyle(color: _kTextSecondary),
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _usersError!.toLowerCase().contains('unauthorized')
+                                ? Icons.lock_outline_rounded
+                                : Icons.cloud_off_rounded,
+                            color: _kAccent,
+                            size: 36,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            _usersError!,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: _kTextPrimary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (_usersError!.toLowerCase().contains('unauthorized')) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              'Set the matching OWNER_ADMIN_KEY from your bot server.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: _kTextSecondary,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_usersError!
+                                  .toLowerCase()
+                                  .contains('unauthorized')) ...[
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: _kAccent,
+                                    foregroundColor: _p.accentForeground,
+                                    elevation: 0,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                  ),
+                                  onPressed: _showOwnerKeyDialog,
+                                  icon: const Icon(Icons.vpn_key_rounded, size: 16),
+                                  label: const Text(
+                                    'Set Owner Key',
+                                    style: TextStyle(fontWeight: FontWeight.w800),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                              ],
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: _kTextPrimary,
+                                  side: BorderSide(color: _kCardBorder),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                onPressed: _loadAll,
+                                icon: const Icon(Icons.refresh_rounded, size: 16),
+                                label: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   )
                 : _users.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text(
                       'No bot users found.',
                       style: TextStyle(color: _kTextSecondary),
@@ -596,8 +683,8 @@ class _BotManagerPageState extends State<BotManagerPage>
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (_, idx) {
                       if (idx >= _users.length) {
-                        return const Padding(
-                          padding: EdgeInsets.all(12),
+                        return Padding(
+                          padding: const EdgeInsets.all(12),
                           child: Center(
                             child: CircularProgressIndicator(color: _kAccent),
                           ),
@@ -663,7 +750,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                                                 : 'User ${u.id}',
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               color: _kTextPrimary,
                                               fontSize: 13.5,
                                               fontWeight: FontWeight.w700,
@@ -674,7 +761,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                                           const SizedBox(width: 6),
                                           Text(
                                             '@${u.username}',
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               color: _kAccent,
                                               fontSize: 12,
                                               fontWeight: FontWeight.w600,
@@ -689,7 +776,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                                     u.joinDate.isNotEmpty
                                         ? 'ID: ${u.id}  •  Joined ${u.joinDate}'
                                         : 'ID: ${u.id}',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       color: _kTextSecondary,
                                       fontSize: 11.5,
                                     ),
@@ -748,7 +835,7 @@ class _BotManagerPageState extends State<BotManagerPage>
           child: Text(
             label,
             style: labelStyle ??
-                const TextStyle(
+                TextStyle(
                   color: _kTextPrimary,
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -760,7 +847,7 @@ class _BotManagerPageState extends State<BotManagerPage>
   }
 
   List<InlineSpan> _buildTelegramMarkdownSpans(String input) {
-    final baseStyle = const TextStyle(
+    final baseStyle = TextStyle(
       color: _kTextPrimary,
       fontSize: 13.5,
       height: 1.4,
@@ -861,9 +948,9 @@ class _BotManagerPageState extends State<BotManagerPage>
         children: [
           Row(
             children: [
-              const Icon(Icons.visibility_rounded, color: _kAccent, size: 16),
+              Icon(Icons.visibility_rounded, color: _kAccent, size: 16),
               const SizedBox(width: 6),
-              const Text(
+              Text(
                 'Live Preview',
                 style: TextStyle(
                   color: _kTextPrimary,
@@ -930,7 +1017,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                                     : grouped[rk]![j].labelController.text.trim(),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   color: _kTextPrimary,
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
@@ -938,7 +1025,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                               ),
                             ),
                             const SizedBox(width: 4),
-                            const Icon(
+                            Icon(
                               Icons.open_in_new_rounded,
                               size: 12,
                               color: _kTextSecondary,
@@ -974,7 +1061,7 @@ class _BotManagerPageState extends State<BotManagerPage>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'Broadcast to All Bot Users',
                   style: TextStyle(
                     color: _kTextPrimary,
@@ -983,7 +1070,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                   ),
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   'Supports Markdown (**bold**, __italic__, `code`, ~~strike~~, ||spoiler||, [link](url)).',
                   style: TextStyle(color: _kTextSecondary, fontSize: 12),
                 ),
@@ -995,7 +1082,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                     _buildMarkdownToolChip(
                       label: 'B',
                       tooltip: 'Bold (**text**)',
-                      labelStyle: const TextStyle(
+                      labelStyle: TextStyle(
                         color: _kTextPrimary,
                         fontSize: 12.5,
                         fontWeight: FontWeight.w900,
@@ -1005,7 +1092,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                     _buildMarkdownToolChip(
                       label: 'I',
                       tooltip: 'Italic (__text__)',
-                      labelStyle: const TextStyle(
+                      labelStyle: TextStyle(
                         color: _kTextPrimary,
                         fontSize: 12.5,
                         fontStyle: FontStyle.italic,
@@ -1016,7 +1103,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                     _buildMarkdownToolChip(
                       label: '</>',
                       tooltip: 'Monospace (`code`)',
-                      labelStyle: const TextStyle(
+                      labelStyle: TextStyle(
                         color: _kAccent,
                         fontSize: 11.5,
                         fontFamily: 'monospace',
@@ -1027,7 +1114,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                     _buildMarkdownToolChip(
                       label: 'S',
                       tooltip: 'Strikethrough (~~text~~)',
-                      labelStyle: const TextStyle(
+                      labelStyle: TextStyle(
                         color: _kTextPrimary,
                         fontSize: 12,
                         decoration: TextDecoration.lineThrough,
@@ -1065,11 +1152,11 @@ class _BotManagerPageState extends State<BotManagerPage>
                   child: TextField(
                     controller: _broadcastController,
                     maxLines: 5,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: _kTextPrimary,
                       fontSize: 13.5,
                     ),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       hintText: 'Write your announcement...',
                       hintStyle: TextStyle(color: _kTextSecondary),
                       border: InputBorder.none,
@@ -1080,7 +1167,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
+                    Text(
                       'Inline Buttons (Optional)',
                       style: TextStyle(
                         color: _kTextPrimary,
@@ -1134,7 +1221,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                               ),
                               child: Text(
                                 'Row ${rowIndices[i] + 1}',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   color: _kAccent,
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w800,
@@ -1162,7 +1249,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                                     _buttonDrafts[i].sameRowAsPrev
                                         ? 'Same Row'
                                         : 'New Row',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       color: _kTextPrimary,
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w700,
@@ -1212,7 +1299,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(),
                               onPressed: () => _removeBroadcastButtonDraft(i),
-                              icon: const Icon(
+                              icon: Icon(
                                 Icons.close_rounded,
                                 color: _kTextSecondary,
                                 size: 18,
@@ -1226,11 +1313,11 @@ class _BotManagerPageState extends State<BotManagerPage>
                         ),
                         TextField(
                           controller: _buttonDrafts[i].labelController,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: _kTextPrimary,
                             fontSize: 13,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             isDense: true,
                             hintText: 'Button label (e.g. Watch Now)',
                             hintStyle: TextStyle(
@@ -1247,11 +1334,11 @@ class _BotManagerPageState extends State<BotManagerPage>
                         TextField(
                           controller: _buttonDrafts[i].urlController,
                           keyboardType: TextInputType.url,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: _kAccent,
                             fontSize: 12.5,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             isDense: true,
                             hintText: 'https://example.com',
                             hintStyle: TextStyle(
@@ -1316,7 +1403,7 @@ class _BotManagerPageState extends State<BotManagerPage>
                 _lastBroadcast!.done
                     ? 'Broadcast complete: ${_lastBroadcast!.sent} sent, ${_lastBroadcast!.failed} failed (out of ${_lastBroadcast!.total} users).'
                     : 'Sending broadcast... ${_lastBroadcast!.sent}/${_lastBroadcast!.total} sent',
-                style: const TextStyle(
+                style: TextStyle(
                   color: _kAccent,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
@@ -1337,8 +1424,8 @@ class _BotManagerPageState extends State<BotManagerPage>
         backgroundColor: _kBgColor,
         elevation: 0,
         surfaceTintColor: Colors.transparent,
-        iconTheme: const IconThemeData(color: _kTextPrimary),
-        title: const Text(
+        iconTheme: IconThemeData(color: _kTextPrimary),
+        title: Text(
           'Bot Manager',
           style: TextStyle(
             color: _kTextPrimary,
@@ -1348,8 +1435,13 @@ class _BotManagerPageState extends State<BotManagerPage>
         ),
         actions: [
           IconButton(
+            tooltip: 'Owner Key',
+            icon: Icon(Icons.vpn_key_rounded, color: _kTextPrimary, size: 20),
+            onPressed: _showOwnerKeyDialog,
+          ),
+          IconButton(
             tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh_rounded, color: _kTextPrimary),
+            icon: Icon(Icons.refresh_rounded, color: _kTextPrimary),
             onPressed: _loadAll,
           ),
         ],
@@ -1376,6 +1468,101 @@ class _BotManagerPageState extends State<BotManagerPage>
           ),
         ],
       ),
+    );
+  }
+}
+
+class _OwnerKeyDialog extends StatefulWidget {
+  final String initialKey;
+
+  const _OwnerKeyDialog({required this.initialKey});
+
+  @override
+  State<_OwnerKeyDialog> createState() => _OwnerKeyDialogState();
+}
+
+class _OwnerKeyDialogState extends State<_OwnerKeyDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialKey);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppPalette.of(context);
+    return AlertDialog(
+      backgroundColor: p.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: p.border),
+      ),
+      title: Text(
+        'Bot Owner Key',
+        style: TextStyle(
+          color: p.textPrimary,
+          fontSize: 16,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Enter the OWNER_ADMIN_KEY configured on your bot server (or leave empty to reset to default).',
+            style: TextStyle(color: p.textSecondary, fontSize: 12.5),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ctrl,
+            style: TextStyle(color: p.textPrimary, fontSize: 13.5),
+            decoration: InputDecoration(
+              hintText: 'OWNER_ADMIN_KEY',
+              hintStyle: TextStyle(color: p.textSecondary),
+              filled: true,
+              fillColor: p.surfaceElevated,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: p.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: p.border),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text('Cancel', style: TextStyle(color: p.textSecondary)),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: p.accent,
+            foregroundColor: p.accentForeground,
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          onPressed: () => Navigator.pop(context, _ctrl.text),
+          child: const Text(
+            'Save & Retry',
+            style: TextStyle(fontWeight: FontWeight.w800),
+          ),
+        ),
+      ],
     );
   }
 }
